@@ -132,10 +132,14 @@ class PostgresBoardDataProvider(BoardDataProvider):
         ]
 
         if query and query.strip():
-            where_clauses.append(
-                '(c."title" ILIKE %(q)s OR c."description" ILIKE %(q)s)'
-            )
-            params["q"] = f"%{query.strip()}%"
+            words = [w.strip() for w in query.strip().split() if w.strip()]
+            for idx, word in enumerate(words):
+                param_key = f"q_{idx}"
+                where_clauses.append(
+                    f'(c."title" ILIKE %({param_key})s OR '
+                    f'c."description" ILIKE %({param_key})s)'
+                )
+                params[param_key] = f"%{word}%"
 
         if status_group and status_group.strip():
             where_clauses.append('l."statusGroup" = %(status_group)s')

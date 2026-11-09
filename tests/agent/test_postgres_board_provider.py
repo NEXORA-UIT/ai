@@ -188,7 +188,7 @@ def test_search_board_cards_with_filters(monkeypatch: pytest.MonkeyPatch) -> Non
     assert 'c."boardId" = %(board_id)s::uuid' in query_str
     assert 'c."archivedAt" IS NULL' in query_str
     assert 'c."deletedAt" IS NULL' in query_str
-    assert params["q"] == "%login%"
+    assert params["q_0"] == "%login%"
     assert params["status_group"] == "IN_PROGRESS"
     assert params["priority"] == "HIGH"
 

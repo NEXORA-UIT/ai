@@ -8,12 +8,20 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from urllib.parse import urlparse
 
 import psycopg
 
-from scripts.local_env import load_local_env
-from src.persistence.config import DATABASE_BOOTSTRAP_CONNECT_TIMEOUT_SECONDS
+# Ensure repository root is on sys.path
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.local_env import load_local_env  # noqa: E402
+from src.persistence.config import (  # noqa: E402
+    DATABASE_BOOTSTRAP_CONNECT_TIMEOUT_SECONDS,
+)
 
 TEST_BOARD_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 TEST_WORKSPACE_ID = "11111111-1111-1111-1111-111111111111"
@@ -212,7 +220,7 @@ def seed_test_board(db_url: str) -> None:
 
 
 if __name__ == "__main__":
-    load_local_env()
+    load_local_env(_REPO_ROOT / ".env")
     url = os.environ.get("DATABASE_URL")
     if not url:
         print("ERROR: DATABASE_URL not set in environment or .env", file=sys.stderr)
