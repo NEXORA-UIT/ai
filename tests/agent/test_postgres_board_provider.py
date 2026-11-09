@@ -140,6 +140,9 @@ def test_get_board_summary_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_search_board_cards_with_filters(monkeypatch: pytest.MonkeyPatch) -> None:
     search_cursor = FakeCursor(
         executions=[
+            # 1. Board check
+            ({"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}, []),
+            # 2. Card search
             (
                 None,
                 [
@@ -154,7 +157,7 @@ def test_search_board_cards_with_filters(monkeypatch: pytest.MonkeyPatch) -> Non
                         "full_count": 1,
                     }
                 ],
-            )
+            ),
         ]
     )
     fake_conn = FakeConnection(search_cursor)
@@ -182,19 +185,32 @@ def test_search_board_cards_with_filters(monkeypatch: pytest.MonkeyPatch) -> Non
     assert card.priority == "HIGH"
     assert card.status_group == "IN_PROGRESS"
 
-    query_str, params = search_cursor.executed_queries[0]
+    board_check_query, board_params = search_cursor.executed_queries[0]
+    assert '"Board"' in board_check_query
+    assert '"archivedAt" IS NULL' in board_check_query
+    assert board_params["board_id"] == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    query_str, params = search_cursor.executed_queries[1]
     assert '"Card"' in query_str
     assert '"List"' in query_str
     assert 'c."boardId" = %(board_id)s::uuid' in query_str
     assert 'c."archivedAt" IS NULL' in query_str
     assert 'c."deletedAt" IS NULL' in query_str
+    assert 'ORDER BY c."position" ASC, c."createdAt" ASC, c."id" ASC' in query_str
     assert params["q_0"] == "%login%"
     assert params["status_group"] == "IN_PROGRESS"
     assert params["priority"] == "HIGH"
 
 
 def test_search_board_cards_empty_result(monkeypatch: pytest.MonkeyPatch) -> None:
-    search_cursor = FakeCursor(executions=[(None, [])])
+    search_cursor = FakeCursor(
+        executions=[
+            # 1. Board check (board exists and is active)
+            ({"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}, []),
+            # 2. Card search returns 0 matching cards
+            (None, []),
+        ]
+    )
     fake_conn = FakeConnection(search_cursor)
     monkeypatch.setattr(
         "src.agent.postgres_board_provider.psycopg.connect",
@@ -210,3 +226,26 @@ def test_search_board_cards_empty_result(monkeypatch: pytest.MonkeyPatch) -> Non
     assert result.total_count == 0
     assert not result.has_more
     assert len(result.cards) == 0
+
+
+def test_search_board_cards_board_not_found_or_archived(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_cursor = FakeCursor(
+        executions=[
+            # 1. Board check fails (None returned)
+            (None, []),
+        ]
+    )
+    fake_conn = FakeConnection(search_cursor)
+    monkeypatch.setattr(
+        "src.agent.postgres_board_provider.psycopg.connect",
+        lambda *args, **kwargs: fake_conn,
+    )
+
+    provider = PostgresBoardDataProvider("postgresql://dummy:5432/test")
+    with pytest.raises(ValueError, match="not found or archived"):
+        provider.search_board_cards(
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            query="test",
+        )

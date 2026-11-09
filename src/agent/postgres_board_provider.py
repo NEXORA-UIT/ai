@@ -178,7 +178,7 @@ class PostgresBoardDataProvider(BoardDataProvider):
             FROM "Card" c
             JOIN "List" l ON c."listId" = l."id"
             WHERE {where_sql}
-            ORDER BY c."position" ASC, c."createdAt" ASC
+            ORDER BY c."position" ASC, c."createdAt" ASC, c."id" ASC
             LIMIT %(fetch_limit)s;
         """
 
@@ -188,6 +188,20 @@ class PostgresBoardDataProvider(BoardDataProvider):
             row_factory=dict_row,
         ) as conn:
             with conn.cursor() as cur:
+                # 1. Check board existence and archive status
+                cur.execute(
+                    """
+                    SELECT "id"::text
+                    FROM "Board"
+                    WHERE "id" = %(board_id)s::uuid
+                      AND "archivedAt" IS NULL;
+                    """,
+                    {"board_id": board_id},
+                )
+                if not cur.fetchone():
+                    raise ValueError(f"Board {board_id} not found or archived")
+
+                # 2. Execute card search
                 cur.execute(sql, params)
                 rows = cur.fetchall()
 
