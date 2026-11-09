@@ -257,7 +257,11 @@ def run(
                         provider_items=reply.provider_items,
                     )
                 )
-                messages.append(Message("user", "Call the required tool first."))
+                if tool_registry is not None:
+                    msg = "Call the required tool first."
+                else:
+                    msg = "Call the document search tool first."
+                messages.append(Message("user", msg))
                 continue
 
             if reply.text == "INSUFFICIENT_EVIDENCE":
