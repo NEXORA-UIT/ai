@@ -52,7 +52,8 @@ For document queries:
 - Cite supporting evidence using only supplied labels like [S1].
 
 General constraints:
-- Use plain text with these labels as the only square-bracket expressions.
+- Do not wrap status, list names, priority, or other text in square brackets.
+- Use plain text with labels like [S1] and [C1] as the only square-bracket expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
 - Never invent source labels, document IDs, card IDs or page numbers."""
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
