@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from src.agent.models import CardSummary
-from src.agent.runner import Limits, RequestContext
 from src.agent.tools import EvidenceChunk, InvalidArguments
 
 
@@ -16,8 +16,8 @@ class ToolExecutionResult:
     is_empty_result: bool = False
 
 
-ToolSchemaFn = Callable[[Limits], dict[str, object]]
-ToolHandlerFn = Callable[[RequestContext, str, Limits], ToolExecutionResult]
+ToolSchemaFn = Callable[[Any], dict[str, object]]
+ToolHandlerFn = Callable[[Any, str, Any], ToolExecutionResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,15 +46,15 @@ class ToolRegistry:
     def has_tool(self, name: str) -> bool:
         return name in self._tools
 
-    def get_schemas(self, limits: Limits) -> tuple[dict[str, object], ...]:
+    def get_schemas(self, limits: Any) -> tuple[dict[str, object], ...]:
         return tuple(tool.schema_fn(limits) for tool in self._tools.values())
 
     def execute(
         self,
         name: str,
         arguments: str,
-        context: RequestContext,
-        limits: Limits,
+        context: Any,
+        limits: Any,
     ) -> ToolExecutionResult:
         tool = self._tools.get(name)
         if tool is None:
