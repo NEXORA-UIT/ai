@@ -100,7 +100,7 @@ def test_search_by_vector_uses_board_ready_cosine_query() -> None:
     order = normalized_query.index("order by")
     limit = normalized_query.index("limit")
     assert "join documents as d on d.id = dc.document_id" in normalized_query
-    assert "d.status = 'ready'" in normalized_query
+    assert "d.status = %(ready_status)s" in normalized_query
     assert "d.metadata -> 'model_id'" in normalized_query
     assert "d.metadata -> 'model_revision'" in normalized_query
     assert "d.metadata -> 'dimension'" in normalized_query
@@ -108,6 +108,7 @@ def test_search_by_vector_uses_board_ready_cosine_query() -> None:
     assert "dc.embedding <=> %(query_vector)s::vector" in normalized_query
     assert where < order < limit
     assert params["board_id"] == UUID(board_id)
+    assert params["ready_status"] == "READY"
     assert params["top_k"] == 1
     assert isinstance(params["query_vector"], Vector)
 
@@ -293,9 +294,11 @@ def test_search_by_text_embeds_once_and_delegates_vector(monkeypatch) -> None:
 
 
 def test_default_embedder_instance_is_reused(monkeypatch) -> None:
-    module = import_module("src.retrieval.dense")
+    from src.embedding.runtime import _cached_embedder
+
+    module = import_module("src.embedding.embedder")
     get_default_embedder = _function("get_default_embedder")
-    get_default_embedder.cache_clear()
+    _cached_embedder.cache_clear()
     created: list[object] = []
 
     def new_embedder() -> object:
@@ -309,7 +312,7 @@ def test_default_embedder_instance_is_reused(monkeypatch) -> None:
         first = get_default_embedder()
         second = get_default_embedder()
     finally:
-        get_default_embedder.cache_clear()
+        _cached_embedder.cache_clear()
 
     assert first is second
     assert len(created) == 1
