@@ -173,7 +173,6 @@ def format_card_search_result(
         due_str = card.due_date if card.due_date else "None"
         lines.append(
             f"[C{idx}] {card.title}\n"
-            f"  - Card ID: {card.id}\n"
             f"  - List: {card.list_name} ({card.status_group})\n"
             f"  - Priority: {card.priority}\n"
             f"  - Due Date: {due_str}\n"
