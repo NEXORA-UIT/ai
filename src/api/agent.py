@@ -1,0 +1,90 @@
+"""Internal API endpoint for Board-scoped Agentic chat with tool calling."""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from src.agent.service import AgentModelConfigurationError, chat_with_agent
+from src.api.config import (
+    AGENT_CHAT_ROUTE_PATH,
+    API_V1_PREFIX,
+    DATABASE_UNAVAILABLE_DETAIL,
+)
+from src.api.schemas import (
+    AgentChatRequest,
+    AgentChatResponse,
+    AgentCitation,
+)
+from src.api.security import require_service_key
+from src.persistence.errors import DatabaseConnectionError
+
+router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
+logger = logging.getLogger("uvicorn.error")
+
+
+@router.post(
+    AGENT_CHAT_ROUTE_PATH,
+    response_model=AgentChatResponse,
+    summary="Chat with the AI Agent using Board documents",
+    description=(
+        "Run an agentic tool-calling loop that searches Board documents, "
+        "reasons over evidence, and returns an answer citing verified sources. "
+        "The caller must already be authorized for the supplied Board."
+    ),
+    responses={
+        401: {"description": "Missing or invalid service key"},
+        422: {"description": "Invalid question, Board ID, or limits"},
+        500: {"description": "Agent execution failed"},
+        503: {"description": "AI database or Groq model is unavailable"},
+    },
+    dependencies=[Depends(require_service_key)],
+)
+def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
+    """Execute one bounded agent chat request and return grounded results."""
+    try:
+        result = chat_with_agent(
+            question=request.question,
+            board_id=request.board_id,
+            top_k=request.top_k,
+        )
+    except DatabaseConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=DATABASE_UNAVAILABLE_DETAIL,
+        ) from exc
+    except AgentModelConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Groq agent model is not configured",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("Agent chat execution failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Agent execution failed",
+        ) from exc
+
+    return AgentChatResponse(
+        request_id=result.request_id,
+        board_id=request.board_id,
+        question=request.question,
+        status=result.status,
+        reason_code=result.reason_code,
+        answer=result.answer,
+        citations=[
+            AgentCitation(
+                label=citation.label,
+                document_id=citation.document_id,
+                chunk_id=citation.chunk_id,
+                page_number=citation.page_number,
+            )
+            for citation in result.citations
+        ],
+    )

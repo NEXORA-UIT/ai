@@ -7,6 +7,7 @@ from os import environ
 from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 
+from src.api.agent import router as agent_router
 from src.api.answers import router as answers_router
 from src.api.documents import router as documents_router
 from src.api.search import router as search_router
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
     app.include_router(documents_router)
     app.include_router(search_router)
     app.include_router(answers_router)
+    app.include_router(agent_router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
