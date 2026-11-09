@@ -26,6 +26,10 @@ from src.persistence.config import (  # noqa: E402
 TEST_BOARD_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 TEST_WORKSPACE_ID = "11111111-1111-1111-1111-111111111111"
 TEST_USER_ID = "00000000-0000-0000-0000-000000000001"
+ALLOW_TEST_SEED_ENV = "ALLOW_TEST_SEED"
+CONFIRM_TEST_DB_ENV = "CONFIRM_TEST_DB"
+CONFIRM_TEST_SCHEMA_ENV = "CONFIRM_TEST_SCHEMA"
+FIXTURE_DESCRIPTION_SIGNATURE = "Dedicated test board for AI Multi-Tool Copilot"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS "User" (
@@ -75,10 +79,40 @@ CREATE TABLE IF NOT EXISTS "Card" (
 """
 
 
-def seed_test_board(db_url: str) -> None:
+def seed_test_board(
+    db_url: str,
+    *,
+    expected_db: str | None = None,
+    expected_schema: str | None = None,
+) -> None:
+    allow_seed = os.environ.get(ALLOW_TEST_SEED_ENV, "").strip().lower()
+    if allow_seed not in ("1", "true", "yes"):
+        raise RuntimeError(
+            f"Seeding aborted: {ALLOW_TEST_SEED_ENV}=1 is required to seed "
+            "test board fixtures. Refusing to run DDL or cleanup against "
+            "unconfirmed target database."
+        )
+
+    target_db = expected_db or os.environ.get(CONFIRM_TEST_DB_ENV, "").strip()
+    if not target_db:
+        raise RuntimeError(
+            "Seeding aborted: Target test database confirmation is required. "
+            f"Specify expected_db or set {CONFIRM_TEST_DB_ENV}=<dbname>."
+        )
+
     parsed = urlparse(db_url)
-    db_name = parsed.path.lstrip("/")
-    print(f"Connecting to database host={parsed.hostname}, db={db_name}...")
+    url_db = parsed.path.lstrip("/")
+    if url_db != target_db:
+        raise RuntimeError(
+            f"Seeding aborted: Target database mismatch! "
+            f"Expected '{target_db}', but URL connects to '{url_db}'."
+        )
+
+    target_schema = (
+        expected_schema or os.environ.get(CONFIRM_TEST_SCHEMA_ENV, "").strip()
+    )
+
+    print(f"Connecting to database host={parsed.hostname}, db={url_db}...")
 
     with psycopg.connect(
         db_url,
@@ -86,10 +120,58 @@ def seed_test_board(db_url: str) -> None:
         connect_timeout=DATABASE_BOOTSTRAP_CONNECT_TIMEOUT_SECONDS,
     ) as conn:
         with conn.cursor() as cur:
-            # 1. Ensure tables exist
+            # 1. Verify connected target database and schema before DDL or cleanup
+            cur.execute("SELECT current_database(), current_schema();")
+            target_row = cur.fetchone()
+            if target_row is None:
+                raise RuntimeError("Failed to verify connected database target.")
+            connected_db = (
+                target_row[0]
+                if isinstance(target_row, tuple)
+                else target_row.get("current_database")
+            )
+            connected_schema = (
+                target_row[1]
+                if isinstance(target_row, tuple)
+                else target_row.get("current_schema")
+            )
+            if connected_db != target_db:
+                raise RuntimeError(
+                    f"Seeding aborted: Connected database mismatch! "
+                    f"Expected '{target_db}', but connected to '{connected_db}'."
+                )
+            if target_schema and connected_schema != target_schema:
+                raise RuntimeError(
+                    "Seeding aborted: Connected schema mismatch! "
+                    f"Expected schema '{target_schema}', but "
+                    f"connected to '{connected_schema}'."
+                )
+
+            # 2. Ensure tables exist
             cur.execute(DDL)
 
-            # 2. Cleanup fixture records for test board
+            # 3. Check fixture ownership of existing board before cleanup
+            cur.execute(
+                'SELECT "description" FROM "Board" WHERE "id" = %s::uuid;',
+                (TEST_BOARD_ID,),
+            )
+            existing_row = cur.fetchone()
+            if existing_row is not None:
+                existing_desc = (
+                    existing_row[0]
+                    if isinstance(existing_row, tuple)
+                    else existing_row.get("description")
+                )
+                if not existing_desc or FIXTURE_DESCRIPTION_SIGNATURE not in str(
+                    existing_desc
+                ):
+                    raise RuntimeError(
+                        f"Aborting cleanup: Board {TEST_BOARD_ID} exists but "
+                        "does not match fixture signature "
+                        f"'{FIXTURE_DESCRIPTION_SIGNATURE}'. Refusing to delete."
+                    )
+
+            # 3. Cleanup fixture records for test board
             cur.execute(
                 'DELETE FROM "Card" WHERE "boardId" = %s::uuid;',
                 (TEST_BOARD_ID,),
@@ -219,10 +301,34 @@ def seed_test_board(db_url: str) -> None:
             print("  Cards: 4 active cards, 1 archived card")
 
 
-if __name__ == "__main__":
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--confirm-db-name",
+        default=os.environ.get(CONFIRM_TEST_DB_ENV, ""),
+        help="Confirmed target test database name",
+    )
+    parser.add_argument(
+        "--confirm-schema",
+        default=os.environ.get(CONFIRM_TEST_SCHEMA_ENV, ""),
+        help="Confirmed target test schema (optional)",
+    )
+    parser.add_argument("--database-url", help="Database connection URL")
+    args = parser.parse_args()
+
     load_local_env(_REPO_ROOT / ".env")
-    url = os.environ.get("DATABASE_URL")
+    url = args.database_url or os.environ.get("DATABASE_URL")
     if not url:
         print("ERROR: DATABASE_URL not set in environment or .env", file=sys.stderr)
         sys.exit(1)
-    seed_test_board(url)
+    seed_test_board(
+        url,
+        expected_db=args.confirm_db_name or None,
+        expected_schema=args.confirm_schema or None,
+    )
+
+
+if __name__ == "__main__":
+    main()
