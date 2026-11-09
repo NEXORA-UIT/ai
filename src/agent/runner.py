@@ -7,7 +7,7 @@ Provider and retrieval adapters are injected; no HTTP endpoint is wired here.
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import UUID
@@ -67,7 +67,11 @@ class Message:
 
 class Model(Protocol):
     def complete(
-        self, messages: tuple[Message, ...], *, tool: dict[str, object]
+        self,
+        messages: tuple[Message, ...],
+        *,
+        tools: Sequence[dict[str, object]] | None = None,
+        tool: dict[str, object] | None = None,
     ) -> ModelReply: ...
 
 

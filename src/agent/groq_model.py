@@ -6,6 +6,7 @@ No payloads are logged.
 
 import math
 import os
+from collections.abc import Sequence
 from typing import Self
 
 import httpx
@@ -72,12 +73,25 @@ class GroqResponsesModel:
         self._client.close()
 
     def complete(
-        self, messages: tuple[Message, ...], *, tool: dict[str, object]
+        self,
+        messages: tuple[Message, ...],
+        *,
+        tools: Sequence[dict[str, object]] | None = None,
+        tool: dict[str, object] | None = None,
     ) -> ModelReply:
+        if tools is None and tool is None:
+            raise ValueError("Either tools or tool must be provided")
+        resolved_tools: Sequence[dict[str, object]]
+        if tools is not None:
+            resolved_tools = list(tools)
+        else:
+            assert tool is not None
+            resolved_tools = [tool]
+
         self.last_error_code = None
         self.last_http_status = None
         try:
-            return self._complete(messages, tool=tool)
+            return self._complete(messages, tools=resolved_tools)
         except ProviderError as exc:
             self.last_error_code = str(exc)
             self.last_http_status = exc.http_status
@@ -93,7 +107,10 @@ class GroqResponsesModel:
             raise ProviderError("provider_unexpected_error") from None
 
     def _complete(
-        self, messages: tuple[Message, ...], *, tool: dict[str, object]
+        self,
+        messages: tuple[Message, ...],
+        *,
+        tools: Sequence[dict[str, object]],
     ) -> ModelReply:
         inputs = []
         for message in messages:
@@ -118,7 +135,9 @@ class GroqResponsesModel:
                 json={
                     "model": self._model,
                     "input": inputs,
-                    "tools": [{**tool, "type": "function", "strict": False}],
+                    "tools": [
+                        {**t, "type": "function", "strict": False} for t in tools
+                    ],
                     "tool_choice": "auto",
                     "max_output_tokens": 4096,
                 },

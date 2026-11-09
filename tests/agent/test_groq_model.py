@@ -503,3 +503,40 @@ def test_live_model_with_synthetic_document_and_fake_retriever():
         f"Tool Calling smoke: status=answered; tool_calls={len(retriever.calls)}; "
         f"citations={len(result.citations)}"
     )
+
+
+def test_groq_model_accepts_multiple_tools():
+    tool1 = {"name": "tool_one", "description": "First tool"}
+    tool2 = {"name": "tool_two", "description": "Second tool"}
+    wire = Wire(completed(final_message("hello")))
+    model = GroqResponsesModel(
+        model="m",
+        api_key="k",
+        transport=httpx.MockTransport(wire),
+    )
+    reply = model.complete((Message("user", "hi"),), tools=(tool1, tool2))
+    assert reply.text == "hello"
+    payload = json.loads(wire.requests[0].content)
+    assert len(payload["tools"]) == 2
+    assert payload["tools"][0] == {
+        "name": "tool_one",
+        "description": "First tool",
+        "type": "function",
+        "strict": False,
+    }
+    assert payload["tools"][1] == {
+        "name": "tool_two",
+        "description": "Second tool",
+        "type": "function",
+        "strict": False,
+    }
+
+
+def test_groq_model_requires_tools_or_tool():
+    model = GroqResponsesModel(
+        model="m",
+        api_key="k",
+        transport=httpx.MockTransport(Wire()),
+    )
+    with pytest.raises(ValueError, match="Either tools or tool must be provided"):
+        model.complete((Message("user", "hi"),))
