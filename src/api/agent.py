@@ -13,6 +13,7 @@ from src.api.config import (
     DATABASE_UNAVAILABLE_DETAIL,
 )
 from src.api.schemas import (
+    AgentCardReference,
     AgentChatRequest,
     AgentChatResponse,
     AgentCitation,
@@ -27,10 +28,11 @@ logger = logging.getLogger("uvicorn.error")
 @router.post(
     AGENT_CHAT_ROUTE_PATH,
     response_model=AgentChatResponse,
-    summary="Chat with the AI Agent using Board documents",
+    summary="Chat with the AI Agent using Board documents and cards",
     description=(
         "Run an agentic tool-calling loop that searches Board documents, "
-        "reasons over evidence, and returns an answer citing verified sources. "
+        "inspects board summaries and cards, reasons over evidence, "
+        "and returns an answer citing verified sources and cards. "
         "The caller must already be authorized for the supplied Board."
     ),
     responses={
@@ -86,5 +88,13 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 page_number=citation.page_number,
             )
             for citation in result.citations
+        ],
+        referenced_cards=[
+            AgentCardReference(
+                label=ref.label,
+                card_id=ref.card_id,
+                title=ref.title,
+            )
+            for ref in result.referenced_cards
         ],
     )

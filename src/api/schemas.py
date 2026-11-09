@@ -118,6 +118,14 @@ class AgentCitation(BaseModel):
     page_number: int | None = None
 
 
+class AgentCardReference(BaseModel):
+    """Verified card reference returned by the Agent."""
+
+    label: str
+    card_id: str
+    title: str
+
+
 class AgentChatRequest(BaseModel):
     """Board-scoped Agent chat request."""
 
@@ -155,3 +163,4 @@ class AgentChatResponse(BaseModel):
     reason_code: str
     answer: str | None = None
     citations: list[AgentCitation] = Field(default_factory=list)
+    referenced_cards: list[AgentCardReference] = Field(default_factory=list)

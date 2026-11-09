@@ -162,3 +162,57 @@ def test_agent_chat_returns_503_when_db_unavailable(monkeypatch):
 
     assert res.status_code == 503
     assert "database is unavailable" in res.json()["detail"]
+
+
+def test_agent_chat_with_referenced_cards(monkeypatch):
+    from src.agent.runner import CardReference
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    run_result = RunResult(
+        request_id="req-789",
+        status="answered",
+        reason_code="answered",
+        answer="Có 2 thẻ liên quan: [C1] và [C2].",
+        citations=(),
+        referenced_cards=(
+            CardReference(label="[C1]", card_id="c1", title="Card 1"),
+            CardReference(label="[C2]", card_id="c2", title="Card 2"),
+        ),
+    )
+
+    with patch("src.api.agent.chat_with_agent", return_value=run_result):
+        with TestClient(create_app()) as client:
+            res = _post(client)
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "answered"
+    assert len(data["referenced_cards"]) == 2
+    assert data["referenced_cards"][0] == {
+        "label": "[C1]",
+        "card_id": "c1",
+        "title": "Card 1",
+    }
+
+
+def test_agent_chat_with_board_summary_response(monkeypatch):
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    run_result = RunResult(
+        request_id="req-summary",
+        status="answered",
+        reason_code="answered",
+        answer="Board có 10 thẻ đang làm và 2 thẻ quá hạn.",
+        citations=(),
+        referenced_cards=(),
+    )
+
+    with patch("src.api.agent.chat_with_agent", return_value=run_result):
+        with TestClient(create_app()) as client:
+            res = _post(client, question="Tóm tắt Board hiện tại")
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "answered"
+    assert data["answer"] == "Board có 10 thẻ đang làm và 2 thẻ quá hạn."
+    assert data["citations"] == []
+    assert data["referenced_cards"] == []
