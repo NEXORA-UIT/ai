@@ -89,3 +89,66 @@ def test_chat_with_agent_succeeds_with_injected_model_and_retriever():
     assert result.citations[0].chunk_id == "chunk-1"
     assert result.citations[0].document_id == "doc-1"
     assert result.citations[0].page_number == 1
+
+
+def test_service_initializes_http_board_provider_when_env_set(monkeypatch):
+    monkeypatch.setenv("BACKEND_INTERNAL_URL", "http://backend-api:3000")
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-secret")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    from src.agent.http_board_provider import HttpBoardDataProvider
+    from src.agent.service import _resolve_board_provider
+
+    provider = _resolve_board_provider()
+    assert isinstance(provider, HttpBoardDataProvider)
+    assert provider._base_url == "http://backend-api:3000"
+    assert provider._service_key == "test-secret"
+
+
+def test_service_raises_value_error_when_backend_url_set_without_service_key(monkeypatch):
+    monkeypatch.setenv("BACKEND_INTERNAL_URL", "http://backend-api:3000")
+    monkeypatch.delenv("INTERNAL_SERVICE_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    from src.agent.service import _resolve_board_provider
+
+    with pytest.raises(
+        ValueError, match="INTERNAL_SERVICE_KEY is required when BACKEND_INTERNAL_URL is set"
+    ):
+        _resolve_board_provider()
+
+
+def test_service_falls_back_to_postgres_provider_when_database_url_set(monkeypatch):
+    monkeypatch.delenv("BACKEND_INTERNAL_URL", raising=False)
+    monkeypatch.delenv("INTERNAL_SERVICE_KEY", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+    from src.agent.postgres_board_provider import PostgresBoardDataProvider
+    from src.agent.service import _resolve_board_provider
+
+    provider = _resolve_board_provider()
+    assert isinstance(provider, PostgresBoardDataProvider)
+
+
+def test_service_prefers_http_provider_over_database_url(monkeypatch):
+    monkeypatch.setenv("BACKEND_INTERNAL_URL", "http://backend-api:3000")
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+    from src.agent.http_board_provider import HttpBoardDataProvider
+    from src.agent.service import _resolve_board_provider
+
+    provider = _resolve_board_provider()
+    assert isinstance(provider, HttpBoardDataProvider)
+
+
+def test_service_returns_none_when_no_provider_env_set(monkeypatch):
+    monkeypatch.delenv("BACKEND_INTERNAL_URL", raising=False)
+    monkeypatch.delenv("INTERNAL_SERVICE_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    from src.agent.service import _resolve_board_provider
+
+    provider = _resolve_board_provider()
+    assert provider is None
+

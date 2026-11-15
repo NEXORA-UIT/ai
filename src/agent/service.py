@@ -117,6 +117,40 @@ def build_default_tool_registry(
     return registry
 
 
+def _resolve_board_provider() -> BoardDataProvider | None:
+    """Resolve board data provider from environment based on priority.
+
+    Priority:
+    1. BACKEND_INTERNAL_URL (HTTP provider)
+    2. DATABASE_URL (Direct PostgreSQL provider)
+    3. None
+    """
+    backend_url = os.environ.get("BACKEND_INTERNAL_URL")
+    if backend_url and backend_url.strip():
+        service_key = os.environ.get("INTERNAL_SERVICE_KEY")
+        if not service_key or not service_key.strip():
+            raise ValueError(
+                "INTERNAL_SERVICE_KEY is required when BACKEND_INTERNAL_URL is set"
+            )
+        from src.agent.http_board_provider import HttpBoardDataProvider
+
+        return HttpBoardDataProvider(base_url=backend_url, service_key=service_key)
+
+    db_url = os.environ.get("DATABASE_URL")
+    if db_url and db_url.strip():
+        try:
+            from src.agent.postgres_board_provider import PostgresBoardDataProvider
+
+            return PostgresBoardDataProvider(db_url)
+        except Exception:
+            logger.warning(
+                "Could not initialize PostgresBoardDataProvider from DATABASE_URL"
+            )
+            return None
+
+    return None
+
+
 def chat_with_agent(
     question: str,
     board_id: str | UUID,
@@ -148,18 +182,7 @@ def chat_with_agent(
 
     active_board_provider = board_provider
     if active_board_provider is None and tool_registry is None:
-        db_url = os.environ.get("DATABASE_URL")
-        if db_url:
-            try:
-                from src.agent.postgres_board_provider import (
-                    PostgresBoardDataProvider,
-                )
-
-                active_board_provider = PostgresBoardDataProvider(db_url)
-            except Exception:
-                logger.warning(
-                    "Could not initialize PostgresBoardDataProvider from DATABASE_URL"
-                )
+        active_board_provider = _resolve_board_provider()
 
     active_registry = tool_registry
     if active_registry is None and active_board_provider is not None:
