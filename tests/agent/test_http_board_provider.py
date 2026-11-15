@@ -138,3 +138,92 @@ def test_search_board_cards_empty_result():
     assert res.has_more is False
     assert res.cards == ()
 
+
+def test_raises_value_error_on_empty_base_url_or_service_key():
+    with pytest.raises(ValueError, match="base_url is required"):
+        HttpBoardDataProvider(base_url="  ", service_key="key")
+
+    with pytest.raises(ValueError, match="service_key is required"):
+        HttpBoardDataProvider(base_url="http://test", service_key="  ")
+
+
+def test_raises_value_error_on_404_board_not_found():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"message": "Board not found or archived"})
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(ValueError, match=f"Board {board_id} not found or archived"):
+        provider.get_board_summary(board_id)
+
+    with pytest.raises(ValueError, match=f"Board {board_id} not found or archived"):
+        provider.search_board_cards(board_id, query="test")
+
+
+def test_raises_permission_error_on_401_or_403():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"message": "Forbidden"})
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="invalid-key",
+        transport=transport,
+    )
+
+    with pytest.raises(PermissionError, match="Internal service authentication failed"):
+        provider.get_board_summary("b1")
+
+
+def test_raises_runtime_error_on_timeout():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("Request timed out")
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(RuntimeError, match="Backend internal API request timed out"):
+        provider.get_board_summary("b1")
+
+
+def test_raises_runtime_error_on_connect_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused")
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(RuntimeError, match="Backend internal API connection failed"):
+        provider.get_board_summary("b1")
+
+
+def test_raises_runtime_error_on_500_server_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="Internal Server Error")
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(RuntimeError, match="Backend internal API error: 500"):
+        provider.get_board_summary("b1")
+
+

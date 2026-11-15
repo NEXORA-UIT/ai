@@ -69,10 +69,21 @@ class HttpBoardDataProvider(BoardDataProvider):
     def close(self) -> None:
         self._client.close()
 
-    def get_board_summary(self, board_id: str) -> BoardSummary:
-        """Fetch high-level board summary metrics via Backend Internal API."""
-        endpoint = f"/api/v1/internal/boards/{board_id}/summary"
-        response = self._client.get(endpoint)
+    def _get(
+        self,
+        endpoint: str,
+        board_id: str,
+        params: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response = self._client.get(endpoint, params=params)
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("Backend internal API request timed out") from exc
+        except httpx.ConnectError as exc:
+            raise RuntimeError("Backend internal API connection failed") from exc
+        except httpx.RequestError as exc:
+            raise RuntimeError(f"Backend internal API request failed: {exc}") from exc
+
         if response.status_code == 404:
             raise ValueError(f"Board {board_id} not found or archived")
         if response.status_code in (401, 403):
@@ -82,7 +93,18 @@ class HttpBoardDataProvider(BoardDataProvider):
                 f"Backend internal API error: {response.status_code} {response.text}"
             )
 
-        data: dict[str, Any] = response.json()
+        try:
+            return response.json()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Backend internal API returned invalid JSON: {exc}"
+            ) from exc
+
+    def get_board_summary(self, board_id: str) -> BoardSummary:
+        """Fetch high-level board summary metrics via Backend Internal API."""
+        endpoint = f"/api/v1/internal/boards/{board_id}/summary"
+        data = self._get(endpoint, board_id=board_id)
+
         lists = tuple(
             BoardListSummary(
                 id=str(lst["id"]),
@@ -125,17 +147,8 @@ class HttpBoardDataProvider(BoardDataProvider):
             params["is_overdue"] = "true" if is_overdue else "false"
 
         endpoint = f"/api/v1/internal/boards/{board_id}/cards/search"
-        response = self._client.get(endpoint, params=params)
-        if response.status_code == 404:
-            raise ValueError(f"Board {board_id} not found or archived")
-        if response.status_code in (401, 403):
-            raise PermissionError("Internal service authentication failed")
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Backend internal API error: {response.status_code} {response.text}"
-            )
+        data = self._get(endpoint, board_id=board_id, params=params)
 
-        data: dict[str, Any] = response.json()
         cards = tuple(
             CardSummary(
                 id=str(c["id"]),
