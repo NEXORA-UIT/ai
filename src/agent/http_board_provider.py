@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import os
+from types import TracebackType
+from typing import Any, Self
+
+import httpx
+
+from src.agent.board_provider import BoardDataProvider
+from src.agent.models import (
+    BoardListSummary,
+    BoardSummary,
+    CardSearchResult,
+)
+
+DEFAULT_TIMEOUT_SECONDS = 10.0
+
+
+class HttpBoardDataProvider(BoardDataProvider):
+    """HTTP client implementation of BoardDataProvider connecting to Backend Internal APIs."""
+
+    def __init__(
+        self,
+        base_url: str,
+        service_key: str,
+        timeout_seconds: float | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError("base_url is required")
+        if not isinstance(service_key, str) or not service_key.strip():
+            raise ValueError("service_key is required")
+
+        self._base_url = base_url.strip().rstrip("/")
+        self._service_key = service_key.strip()
+
+        resolved_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else float(
+                os.environ.get(
+                    "BACKEND_INTERNAL_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
+                )
+            )
+        )
+        self._client = httpx.Client(
+            base_url=self._base_url,
+            headers={
+                "X-Internal-Service-Key": self._service_key,
+                "Accept": "application/json",
+            },
+            timeout=resolved_timeout,
+            transport=transport,
+            follow_redirects=False,
+        )
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._client.close()
+
+    def get_board_summary(self, board_id: str) -> BoardSummary:
+        """Fetch high-level board summary metrics via Backend Internal API."""
+        endpoint = f"/api/v1/internal/boards/{board_id}/summary"
+        response = self._client.get(endpoint)
+        if response.status_code == 404:
+            raise ValueError(f"Board {board_id} not found or archived")
+        if response.status_code in (401, 403):
+            raise PermissionError("Internal service authentication failed")
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Backend internal API error: {response.status_code} {response.text}"
+            )
+
+        data: dict[str, Any] = response.json()
+        lists = tuple(
+            BoardListSummary(
+                id=str(lst["id"]),
+                name=str(lst["name"]),
+                status_group=str(lst["status_group"]),
+                card_count=int(lst.get("card_count", 0)),
+            )
+            for lst in data.get("lists", [])
+        )
+        return BoardSummary(
+            board_id=str(data["board_id"]),
+            title=str(data.get("title", "")),
+            total_cards=int(data.get("total_cards", 0)),
+            overdue_cards=int(data.get("overdue_cards", 0)),
+            status_counts=dict(data.get("status_counts", {})),
+            lists=lists,
+        )
+
+    def search_board_cards(
+        self,
+        board_id: str,
+        *,
+        query: str | None = None,
+        status_group: str | None = None,
+        priority: str | None = None,
+        is_overdue: bool | None = None,
+        limit: int = 20,
+    ) -> CardSearchResult:
+        """Stub for Task 2."""
+        raise NotImplementedError
