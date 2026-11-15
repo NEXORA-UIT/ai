@@ -18,7 +18,9 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
 class HttpBoardDataProvider(BoardDataProvider):
-    """HTTP client implementation of BoardDataProvider connecting to Backend Internal APIs."""
+    """HTTP client implementation of BoardDataProvider connecting to
+    Backend Internal APIs.
+    """
 
     def __init__(
         self,
@@ -133,7 +135,9 @@ class HttpBoardDataProvider(BoardDataProvider):
         is_overdue: bool | None = None,
         limit: int = 20,
     ) -> CardSearchResult:
-        """Search and filter board cards within the designated board via Backend Internal API."""
+        """Search and filter board cards within the designated board via
+        Backend Internal API.
+        """
         clamped_limit = min(max(limit, 1), 50)
         params: dict[str, str] = {"limit": str(clamped_limit)}
 

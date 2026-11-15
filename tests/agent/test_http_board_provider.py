@@ -225,5 +225,3 @@ def test_raises_runtime_error_on_500_server_error():
 
     with pytest.raises(RuntimeError, match="Backend internal API error: 500"):
         provider.get_board_summary("b1")
-
-

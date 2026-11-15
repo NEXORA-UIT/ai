@@ -105,7 +105,9 @@ def test_service_initializes_http_board_provider_when_env_set(monkeypatch):
     assert provider._service_key == "test-secret"
 
 
-def test_service_raises_value_error_when_backend_url_set_without_service_key(monkeypatch):
+def test_service_raises_value_error_when_backend_url_without_key(
+    monkeypatch,
+):
     monkeypatch.setenv("BACKEND_INTERNAL_URL", "http://backend-api:3000")
     monkeypatch.delenv("INTERNAL_SERVICE_KEY", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
@@ -113,7 +115,8 @@ def test_service_raises_value_error_when_backend_url_set_without_service_key(mon
     from src.agent.service import _resolve_board_provider
 
     with pytest.raises(
-        ValueError, match="INTERNAL_SERVICE_KEY is required when BACKEND_INTERNAL_URL is set"
+        ValueError,
+        match="INTERNAL_SERVICE_KEY is required when BACKEND_INTERNAL_URL is set",
     ):
         _resolve_board_provider()
 
@@ -151,4 +154,3 @@ def test_service_returns_none_when_no_provider_env_set(monkeypatch):
 
     provider = _resolve_board_provider()
     assert provider is None
-
