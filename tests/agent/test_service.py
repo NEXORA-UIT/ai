@@ -154,3 +154,34 @@ def test_service_returns_none_when_no_provider_env_set(monkeypatch):
 
     provider = _resolve_board_provider()
     assert provider is None
+
+
+def test_chat_with_agent_closes_locally_resolved_board_provider(monkeypatch):
+    closed = []
+
+    class DummyClosableProvider:
+        def get_board_summary(self, board_id: str):
+            raise NotImplementedError
+
+        def search_board_cards(self, board_id: str, **kwargs):
+            raise NotImplementedError
+
+        def close(self):
+            closed.append(True)
+
+    dummy = DummyClosableProvider()
+    monkeypatch.setattr("src.agent.service._resolve_board_provider", lambda: dummy)
+
+    chunk = EvidenceChunk(
+        board_id=BOARD_ID,
+        document_id="doc-1",
+        chunk_id="chunk-1",
+        content="Nexora release info.",
+        page_number=1,
+    )
+    retriever = FakeRetriever([chunk])
+    model = FakeModel([ModelReply(text="Answer without tools.")])
+
+    chat_with_agent("Question", BOARD_ID, model=model, retriever=retriever)
+
+    assert closed == [True]

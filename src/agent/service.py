@@ -181,41 +181,47 @@ def chat_with_agent(
     active_retriever = retriever or HybridSearchRetriever(candidate_k=candidate_k)
 
     active_board_provider = board_provider
+    should_close_provider = False
     if active_board_provider is None and tool_registry is None:
         active_board_provider = _resolve_board_provider()
-
-    active_registry = tool_registry
-    if active_registry is None and active_board_provider is not None:
-        active_registry = build_default_tool_registry(
-            retriever=active_retriever,
-            board_provider=active_board_provider,
-        )
-
-    if model is not None:
-        return run(
-            question=question.strip(),
-            context=context,
-            model=model,
-            retriever=active_retriever if active_registry is None else None,
-            tool_registry=active_registry,
-            limits=effective_limits,
-            clock=clock,
-        )
+        should_close_provider = active_board_provider is not None
 
     try:
-        active_model = GroqResponsesModel.from_env()
-    except (ValueError, TypeError) as exc:
-        raise AgentModelConfigurationError(
-            f"Groq agent model is not configured: {exc}"
-        ) from exc
+        active_registry = tool_registry
+        if active_registry is None and active_board_provider is not None:
+            active_registry = build_default_tool_registry(
+                retriever=active_retriever,
+                board_provider=active_board_provider,
+            )
 
-    with active_model:
-        return run(
-            question=question.strip(),
-            context=context,
-            model=active_model,
-            retriever=active_retriever if active_registry is None else None,
-            tool_registry=active_registry,
-            limits=effective_limits,
-            clock=clock,
-        )
+        if model is not None:
+            return run(
+                question=question.strip(),
+                context=context,
+                model=model,
+                retriever=active_retriever if active_registry is None else None,
+                tool_registry=active_registry,
+                limits=effective_limits,
+                clock=clock,
+            )
+
+        try:
+            active_model = GroqResponsesModel.from_env()
+        except (ValueError, TypeError) as exc:
+            raise AgentModelConfigurationError(
+                f"Groq agent model is not configured: {exc}"
+            ) from exc
+
+        with active_model:
+            return run(
+                question=question.strip(),
+                context=context,
+                model=active_model,
+                retriever=active_retriever if active_registry is None else None,
+                tool_registry=active_registry,
+                limits=effective_limits,
+                clock=clock,
+            )
+    finally:
+        if should_close_provider and hasattr(active_board_provider, "close"):
+            active_board_provider.close()

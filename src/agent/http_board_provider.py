@@ -37,15 +37,17 @@ class HttpBoardDataProvider(BoardDataProvider):
         self._base_url = base_url.strip().rstrip("/")
         self._service_key = service_key.strip()
 
-        resolved_timeout = (
-            timeout_seconds
-            if timeout_seconds is not None
-            else float(
-                os.environ.get(
-                    "BACKEND_INTERNAL_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
-                )
-            )
-        )
+        resolved_timeout = timeout_seconds
+        if resolved_timeout is None:
+            raw_timeout = os.environ.get("BACKEND_INTERNAL_TIMEOUT_SECONDS")
+            if raw_timeout and raw_timeout.strip():
+                try:
+                    resolved_timeout = float(raw_timeout.strip())
+                except ValueError:
+                    resolved_timeout = DEFAULT_TIMEOUT_SECONDS
+            else:
+                resolved_timeout = DEFAULT_TIMEOUT_SECONDS
+
         self._client = httpx.Client(
             base_url=self._base_url,
             headers={
@@ -90,7 +92,7 @@ class HttpBoardDataProvider(BoardDataProvider):
             raise ValueError(f"Board {board_id} not found or archived")
         if response.status_code in (401, 403):
             raise PermissionError("Internal service authentication failed")
-        if response.status_code >= 400:
+        if not response.is_success:
             raise RuntimeError(
                 f"Backend internal API error: {response.status_code} {response.text}"
             )
@@ -114,14 +116,14 @@ class HttpBoardDataProvider(BoardDataProvider):
                 status_group=str(lst["status_group"]),
                 card_count=int(lst.get("card_count", 0)),
             )
-            for lst in data.get("lists", [])
+            for lst in (data.get("lists") or ())
         )
         return BoardSummary(
             board_id=str(data["board_id"]),
             title=str(data.get("title", "")),
             total_cards=int(data.get("total_cards", 0)),
             overdue_cards=int(data.get("overdue_cards", 0)),
-            status_counts=dict(data.get("status_counts", {})),
+            status_counts=dict(data.get("status_counts") or {}),
             lists=lists,
         )
 
@@ -163,7 +165,7 @@ class HttpBoardDataProvider(BoardDataProvider):
                 due_date=str(c["due_date"]) if c.get("due_date") else None,
                 is_overdue=bool(c.get("is_overdue", False)),
             )
-            for c in data.get("cards", [])
+            for c in (data.get("cards") or ())
         )
         return CardSearchResult(
             cards=cards,

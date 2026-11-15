@@ -225,3 +225,121 @@ def test_raises_runtime_error_on_500_server_error():
 
     with pytest.raises(RuntimeError, match="Backend internal API error: 500"):
         provider.get_board_summary("b1")
+
+
+def test_handles_null_cards_and_lists():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/summary"):
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": board_id,
+                    "title": "Null Fields Board",
+                    "total_cards": 0,
+                    "overdue_cards": 0,
+                    "status_counts": None,
+                    "lists": None,
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"cards": None, "total_count": 0, "has_more": False},
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    summary = provider.get_board_summary(board_id)
+    assert summary.lists == ()
+    assert summary.status_counts == {}
+
+    search_res = provider.search_board_cards(board_id)
+    assert search_res.cards == ()
+    assert search_res.total_count == 0
+
+
+def test_raises_runtime_error_on_redirect_3xx():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            301,
+            headers={"Location": "https://test-backend/redirected"},
+            text="Moved Permanently",
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(RuntimeError, match="Backend internal API error: 301"):
+        provider.get_board_summary("b1")
+
+
+def test_handles_empty_or_invalid_timeout_env(monkeypatch):
+    monkeypatch.setenv("BACKEND_INTERNAL_TIMEOUT_SECONDS", "   ")
+    p1 = HttpBoardDataProvider(base_url="http://test", service_key="key")
+    assert p1._client.timeout.read == 10.0
+
+    monkeypatch.setenv("BACKEND_INTERNAL_TIMEOUT_SECONDS", "not-a-number")
+    p2 = HttpBoardDataProvider(base_url="http://test", service_key="key")
+    assert p2._client.timeout.read == 10.0
+
+
+def test_closes_client_on_context_exit_and_close():
+    provider = HttpBoardDataProvider(base_url="http://test", service_key="key")
+    assert not provider._client.is_closed
+
+    with provider as p:
+        assert p is provider
+        assert not p._client.is_closed
+
+    assert provider._client.is_closed
+
+    p2 = HttpBoardDataProvider(base_url="http://test", service_key="key")
+    assert not p2._client.is_closed
+    p2.close()
+    assert p2._client.is_closed
+
+
+def test_raises_runtime_error_on_invalid_json():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not valid json")
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    with pytest.raises(
+        RuntimeError, match="Backend internal API returned invalid JSON"
+    ):
+        provider.get_board_summary("b1")
+
+
+def test_search_board_cards_clamps_limit_and_serializes_false_overdue():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["limit"] == "50"
+        assert request.url.params["is_overdue"] == "false"
+        return httpx.Response(200, json={"cards": [], "total_count": 0})
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    res = provider.search_board_cards(board_id, is_overdue=False, limit=999)
+    assert res.total_count == 0
