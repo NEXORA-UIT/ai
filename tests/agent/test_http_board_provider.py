@@ -57,3 +57,84 @@ def test_get_board_summary_success():
     assert len(summary.lists) == 1
     assert summary.lists[0].name == "To Do"
     assert summary.lists[0].card_count == 3
+
+
+def test_search_board_cards_success():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == f"/api/v1/internal/boards/{board_id}/cards/search"
+        assert request.headers["x-internal-service-key"] == "secret-key"
+        assert request.url.params["query"] == "ci/cd"
+        assert request.url.params["status_group"] == "IN_PROGRESS"
+        assert request.url.params["priority"] == "MEDIUM"
+        assert request.url.params["is_overdue"] == "true"
+        assert request.url.params["limit"] == "15"
+
+        return httpx.Response(
+            200,
+            json={
+                "cards": [
+                    {
+                        "id": "c0000000-0000-0000-0000-000000000002",
+                        "title": "Setup CI/CD",
+                        "priority": "MEDIUM",
+                        "status_group": "IN_PROGRESS",
+                        "list_name": "In Development",
+                        "due_date": "2026-11-06T10:36:57.019Z",
+                        "is_overdue": True,
+                    }
+                ],
+                "total_count": 1,
+                "has_more": False,
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    res = provider.search_board_cards(
+        board_id,
+        query="ci/cd",
+        status_group="IN_PROGRESS",
+        priority="MEDIUM",
+        is_overdue=True,
+        limit=15,
+    )
+
+    assert res.total_count == 1
+    assert res.has_more is False
+    assert len(res.cards) == 1
+    c = res.cards[0]
+    assert c.id == "c0000000-0000-0000-0000-000000000002"
+    assert c.title == "Setup CI/CD"
+    assert c.priority == "MEDIUM"
+    assert c.status_group == "IN_PROGRESS"
+    assert c.is_overdue is True
+
+
+def test_search_board_cards_empty_result():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"cards": [], "total_count": 0, "has_more": False}
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = HttpBoardDataProvider(
+        base_url="http://test-backend",
+        service_key="secret-key",
+        transport=transport,
+    )
+
+    res = provider.search_board_cards(board_id, query="nonexistent")
+    assert res.total_count == 0
+    assert res.has_more is False
+    assert res.cards == ()
+

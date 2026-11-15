@@ -11,6 +11,7 @@ from src.agent.models import (
     BoardListSummary,
     BoardSummary,
     CardSearchResult,
+    CardSummary,
 )
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -110,5 +111,45 @@ class HttpBoardDataProvider(BoardDataProvider):
         is_overdue: bool | None = None,
         limit: int = 20,
     ) -> CardSearchResult:
-        """Stub for Task 2."""
-        raise NotImplementedError
+        """Search and filter board cards within the designated board via Backend Internal API."""
+        clamped_limit = min(max(limit, 1), 50)
+        params: dict[str, str] = {"limit": str(clamped_limit)}
+
+        if query and query.strip():
+            params["query"] = query.strip()
+        if status_group and status_group.strip():
+            params["status_group"] = status_group.strip()
+        if priority and priority.strip():
+            params["priority"] = priority.strip()
+        if is_overdue is not None:
+            params["is_overdue"] = "true" if is_overdue else "false"
+
+        endpoint = f"/api/v1/internal/boards/{board_id}/cards/search"
+        response = self._client.get(endpoint, params=params)
+        if response.status_code == 404:
+            raise ValueError(f"Board {board_id} not found or archived")
+        if response.status_code in (401, 403):
+            raise PermissionError("Internal service authentication failed")
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Backend internal API error: {response.status_code} {response.text}"
+            )
+
+        data: dict[str, Any] = response.json()
+        cards = tuple(
+            CardSummary(
+                id=str(c["id"]),
+                title=str(c["title"]),
+                priority=str(c.get("priority", "MEDIUM")),
+                status_group=str(c.get("status_group", "TODO")),
+                list_name=str(c.get("list_name", "")),
+                due_date=str(c["due_date"]) if c.get("due_date") else None,
+                is_overdue=bool(c.get("is_overdue", False)),
+            )
+            for c in data.get("cards", [])
+        )
+        return CardSearchResult(
+            cards=cards,
+            total_count=int(data.get("total_count", len(cards))),
+            has_more=bool(data.get("has_more", False)),
+        )
