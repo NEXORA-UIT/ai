@@ -1,4 +1,7 @@
-"""Interactive CLI tool to test BGE-M3 dense retrieval search against PostgreSQL/pgvector."""
+(
+    "Interactive CLI tool to test BGE-M3 dense retrieval search "
+    "against PostgreSQL/pgvector."
+)
 
 import argparse
 import os
@@ -41,7 +44,9 @@ def main() -> int:
     os.environ["DATABASE_URL"] = db_url
 
     parser = argparse.ArgumentParser(
-        description="Truy vấn tìm kiếm ngữ nghĩa (Dense Retrieval) với BGE-M3 và pgvector."
+        description=(
+            "Truy vấn tìm kiếm ngữ nghĩa (Dense Retrieval) với BGE-M3 và pgvector."
+        )
     )
     parser.add_argument(
         "question",
@@ -52,7 +57,10 @@ def main() -> int:
         "--board-id",
         type=str,
         default="11111111-1111-1111-1111-111111111111",
-        help="UUID của Board cần tìm kiếm (mặc định: board thư viện mẫu 11111111-1111-1111-1111-111111111111).",
+        help=(
+            "UUID của Board cần tìm kiếm (mặc định: board thư viện mẫu "
+            "11111111-1111-1111-1111-111111111111)."
+        ),
     )
     parser.add_argument(
         "--top-k",
@@ -64,6 +72,7 @@ def main() -> int:
     args = parser.parse_args()
 
     from src.ingestion.storage import DocumentStorage
+
     from src.retrieval.dense import search_by_text
 
     storage = DocumentStorage(database_url=db_url)
@@ -97,10 +106,16 @@ def main() -> int:
     for rank, r in enumerate(results, 1):
         similarity = 1.0 - r.cosine_distance
         print(f"[{rank}] Tệp: {r.file_name} | Chunk #{r.chunk_index}")
-        print(f"    Khoảng cách Cosine: {r.cosine_distance:.4f} | Độ tương đồng (Similarity): {similarity:.2%}")
-        print(f"    Vị trí ký tự: [{r.start_offset}, {r.end_offset}) | Trang: {r.page_number}")
+        print(
+            f"    Khoảng cách Cosine: {r.cosine_distance:.4f} | "
+            f"Độ tương đồng (Similarity): {similarity:.2%}"
+        )
+        print(
+            f"    Vị trí ký tự: [{r.start_offset}, {r.end_offset}) | "
+            f"Trang: {r.page_number}"
+        )
         print(f"    Document ID:  {r.document_id}")
-        print(f"    Nội dung:")
+        print("    Nội dung:")
         print(f"    \"\"\"{r.content.strip()[:250]}...\"\"\"")
         print("-" * 60)
 
