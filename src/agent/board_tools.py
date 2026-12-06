@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from src.agent.models import BoardSummary, CardSearchResult, CardSummary
@@ -160,6 +161,8 @@ def format_board_summary(summary: BoardSummary) -> str:
 
 def format_card_search_result(
     result: CardSearchResult,
+    *,
+    labels: Sequence[str] | None = None,
 ) -> tuple[str, tuple[CardSummary, ...]]:
     if not result.cards:
         return "No cards found matching the search criteria.", ()
@@ -168,11 +171,13 @@ def format_card_search_result(
         f"Found {len(result.cards)} cards "
         f"(total matched: {result.total_count}, has_more: {result.has_more}):"
     ]
-    for idx, card in enumerate(result.cards, start=1):
+    if labels is None:
+        labels = tuple(f"[C{idx}]" for idx in range(1, len(result.cards) + 1))
+    for label, card in zip(labels, result.cards, strict=True):
         status_note = "OVERDUE" if card.is_overdue else "On Track"
         due_str = card.due_date if card.due_date else "None"
         lines.append(
-            f"[C{idx}] {card.title}\n"
+            f"{label} {card.title}\n"
             f"  - List: {card.list_name} ({card.status_group})\n"
             f"  - Priority: {card.priority}\n"
             f"  - Due Date: {due_str}\n"

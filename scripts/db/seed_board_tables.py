@@ -217,7 +217,7 @@ def seed_test_board(
             cur.execute(
                 """
                 INSERT INTO "List" ("id", "boardId", "name", "statusGroup", "position")
-                VALUES 
+                VALUES
                     (%s::uuid, %s::uuid, 'Backlog', 'TODO', 1.0),
                     (%s::uuid, %s::uuid, 'Developing', 'IN_PROGRESS', 2.0),
                     (%s::uuid, %s::uuid, 'Finished', 'DONE', 3.0);
@@ -245,7 +245,7 @@ def seed_test_board(
                     "description", "priority", "dueDate", "position",
                     "archivedAt", "deletedAt"
                 )
-                VALUES 
+                VALUES
                     (
                         'c0000000-0000-0000-0000-000000000001'::uuid,
                         %s::uuid, %s::uuid, 'CARD-1',

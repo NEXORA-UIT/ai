@@ -4,6 +4,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
+from uuid import UUID
 
 TOOL_NAME = "search_board_documents"
 
@@ -25,6 +26,22 @@ class Retriever(Protocol):
 
 class InvalidArguments(ValueError):
     """Arguments are not the exact query-only contract."""
+
+
+class EvidenceScopeError(ValueError):
+    """A provider returned evidence outside the authorized Board."""
+
+
+def check_board_scope(returned_board: object, requested_board: str) -> str:
+    """Normalize Board UUIDs and reject missing, malformed or foreign scope."""
+    try:
+        returned = str(UUID(str(returned_board)))
+        requested = str(UUID(str(requested_board)))
+    except (ValueError, TypeError, AttributeError):
+        raise EvidenceScopeError("evidence_scope_error") from None
+    if returned != requested:
+        raise EvidenceScopeError("evidence_scope_error")
+    return returned
 
 
 def tool_schema(max_query_chars: int) -> dict[str, object]:

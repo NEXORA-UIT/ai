@@ -10,15 +10,19 @@ import json
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 
+from src.agent.board_tools import format_card_search_result
+from src.agent.models import CardSearchResult, CardSummary
 from src.agent.tools import (
     TOOL_NAME,
     EvidenceChunk,
+    EvidenceScopeError,
     InvalidArguments,
     Retriever,
+    check_board_scope,
     tool_schema,
     validate_query,
 )
@@ -142,10 +146,6 @@ class Limits:
 _DEFAULT_LIMITS = Limits()
 
 
-class _EvidenceScopeError(ValueError):
-    """A returned chunk does not belong to the request Board."""
-
-
 @dataclass(frozen=True)
 class Citation:
     label: str
@@ -172,8 +172,8 @@ class RunResult:
 
 
 def _check_evidence(chunk: EvidenceChunk, board_id: str) -> None:
-    if str(UUID(str(chunk.board_id))) != board_id:
-        raise _EvidenceScopeError("evidence_scope_error")
+    # Malformed document metadata retains the legacy retrieval_error contract.
+    check_board_scope(str(UUID(str(chunk.board_id))), board_id)
     if (
         not isinstance(chunk.content, str)
         or not chunk.content.strip()
@@ -205,6 +205,72 @@ def _normalize_arguments(arguments: str) -> str:
     return " ".join(arguments.casefold().split())
 
 
+class _RequestEvidence:
+    """Own labels, budgets, payloads and reference mappings for one request."""
+
+    def __init__(self, limits: Limits, board_id: str) -> None:
+        self.limits = limits
+        self.board_id = board_id
+        self.documents: dict[str, Citation] = {}
+        self.cards: dict[str, CardReference] = {}
+        self._document_keys: set[tuple[str, str]] = set()
+        self._card_labels: dict[str, str] = {}
+        self._card_sources: dict[str, CardSummary] = {}
+        self._context_chars = 0
+
+    def add_documents(
+        self, chunks: tuple[EvidenceChunk, ...]
+    ) -> list[dict[str, object]]:
+        # Validate even sources that will be omitted by deduplication or budgets.
+        for chunk in chunks:
+            _check_evidence(chunk, self.board_id)
+        payload: list[dict[str, object]] = []
+        for chunk in chunks:
+            key = (chunk.document_id, chunk.chunk_id)
+            if key in self._document_keys:
+                continue
+            if len(self.documents) >= self.limits.max_chunks:
+                continue
+            if self._context_chars + len(chunk.content) > self.limits.max_context_chars:
+                continue
+            label = f"S{len(self.documents) + 1}"
+            self.documents[label] = Citation(
+                f"[{label}]", chunk.document_id, chunk.chunk_id, chunk.page_number
+            )
+            self._document_keys.add(key)
+            self._context_chars += len(chunk.content)
+            payload.append(
+                {
+                    "label": f"[{label}]",
+                    "content": chunk.content,
+                    "document_id": chunk.document_id,
+                    "chunk_id": chunk.chunk_id,
+                    "page_number": chunk.page_number,
+                }
+            )
+        return payload
+
+    def add_cards(self, result: CardSearchResult) -> str:
+        cards: dict[str, CardSummary] = {}
+        labels = []
+        for card in result.cards:
+            if card.id in cards:
+                continue
+            label = self._card_labels.get(card.id)
+            if label is None:
+                label = f"C{len(self.cards) + 1}"
+                self._card_labels[card.id] = label
+                self._card_sources[card.id] = card
+                self.cards[label] = CardReference(f"[{label}]", card.id, card.title)
+            # Duplicates keep the label and snapshot already seen by the model.
+            cards[card.id] = self._card_sources[card.id]
+            labels.append(f"[{label}]")
+        content, _ = format_card_search_result(
+            replace(result, cards=tuple(cards.values())), labels=labels
+        )
+        return content
+
+
 def run(
     question: str,
     context: RequestContext,
@@ -233,8 +299,9 @@ def run(
     seen_calls: set[tuple[str, str]] = set()
     seen_queries: set[str] = set()
     tools_executed: set[str] = set()
-    doc_evidence: dict[str, Citation] = {}
-    card_evidence: dict[str, CardReference] = {}
+    evidence = _RequestEvidence(limits, context.board_id)
+    doc_evidence = evidence.documents
+    card_evidence = evidence.cards
     context_chars = 0
     model_calls = tool_calls = corrections = 0
 
@@ -375,6 +442,17 @@ def run(
                 tool_res = tool_registry.execute(
                     call.name, call.arguments, context, limits
                 )
+                content = tool_res.content
+                if call.name == TOOL_NAME or tool_res.evidence_chunks:
+                    payload = evidence.add_documents(tool_res.evidence_chunks)
+                    if tool_res.evidence_chunks and not payload and not doc_evidence:
+                        return stop("insufficient_evidence", "context_budget")
+                    content = json.dumps({"chunks": payload})
+                elif tool_res.card_search_result is not None or tool_res.evidence_cards:
+                    search_result = tool_res.card_search_result or CardSearchResult(
+                        tool_res.evidence_cards, len(tool_res.evidence_cards), False
+                    )
+                    content = evidence.add_cards(search_result)
             except InvalidArguments:
                 if corrections >= limits.max_corrections:
                     return stop("invalid_arguments")
@@ -389,7 +467,7 @@ def run(
                 continue
             except TimeoutError:
                 return stop("retrieval_timeout")
-            except _EvidenceScopeError:
+            except EvidenceScopeError:
                 return stop("evidence_scope_error")
             except Exception:
                 return stop("retrieval_error")
@@ -398,25 +476,7 @@ def run(
             tool_calls += 1
             tools_executed.add(call.name)
 
-            for chunk in tool_res.evidence_chunks:
-                _check_evidence(chunk, context.board_id)
-                if len(doc_evidence) >= limits.max_chunks:
-                    continue
-                if context_chars + len(chunk.content) > limits.max_context_chars:
-                    continue
-                lbl = f"S{len(doc_evidence) + 1}"
-                doc_evidence[lbl] = Citation(
-                    f"[{lbl}]", chunk.document_id, chunk.chunk_id, chunk.page_number
-                )
-                context_chars += len(chunk.content)
-
-            for card in tool_res.evidence_cards:
-                lbl = f"C{len(card_evidence) + 1}"
-                card_evidence[lbl] = CardReference(f"[{lbl}]", card.id, card.title)
-
-            messages.append(
-                Message("tool", tool_res.content, tool_call_id=call.call_id)
-            )
+            messages.append(Message("tool", content, tool_call_id=call.call_id))
         else:
             assert retriever is not None
             error = "invalid_tool" if call.name != TOOL_NAME else None
@@ -461,7 +521,7 @@ def run(
                     _check_evidence(chunk, context.board_id)
             except TimeoutError:
                 return stop("retrieval_timeout")
-            except _EvidenceScopeError:
+            except EvidenceScopeError:
                 return stop("evidence_scope_error")
             except Exception:
                 return stop("retrieval_error")

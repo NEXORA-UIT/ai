@@ -45,13 +45,14 @@ class PostgresBoardDataProvider(BoardDataProvider):
                 # 2. Fetch list summaries with active card counts
                 cur.execute(
                     """
-                    SELECT 
+                    SELECT
                         l."id"::text,
                         l."name",
                         l."statusGroup",
                         COUNT(c."id")::int AS card_count
                     FROM "List" l
                     LEFT JOIN "Card" c ON c."listId" = l."id"
+                        AND c."boardId" = %(board_id)s::uuid
                         AND c."archivedAt" IS NULL
                         AND c."deletedAt" IS NULL
                     WHERE l."boardId" = %(board_id)s::uuid
@@ -70,6 +71,7 @@ class PostgresBoardDataProvider(BoardDataProvider):
                     FROM "Card" c
                     JOIN "List" l ON c."listId" = l."id"
                     WHERE c."boardId" = %(board_id)s::uuid
+                      AND l."boardId" = %(board_id)s::uuid
                       AND c."archivedAt" IS NULL
                       AND c."deletedAt" IS NULL
                       AND l."archivedAt" IS NULL
@@ -126,6 +128,7 @@ class PostgresBoardDataProvider(BoardDataProvider):
 
         where_clauses = [
             'c."boardId" = %(board_id)s::uuid',
+            'l."boardId" = %(board_id)s::uuid',
             'c."archivedAt" IS NULL',
             'c."deletedAt" IS NULL',
             'l."archivedAt" IS NULL',
@@ -162,7 +165,7 @@ class PostgresBoardDataProvider(BoardDataProvider):
 
         where_sql = " AND ".join(where_clauses)
         sql = f"""
-            SELECT 
+            SELECT
                 c."id"::text,
                 c."title",
                 c."priority",
@@ -170,8 +173,8 @@ class PostgresBoardDataProvider(BoardDataProvider):
                 l."name" AS list_name,
                 c."dueDate"::text,
                 (
-                    l."statusGroup" != 'DONE' AND 
-                    c."dueDate" IS NOT NULL AND 
+                    l."statusGroup" != 'DONE' AND
+                    c."dueDate" IS NOT NULL AND
                     c."dueDate" < NOW()
                 ) AS is_overdue,
                 COUNT(*) OVER()::int AS full_count

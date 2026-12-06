@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from src.agent.board_provider import BoardDataProvider
@@ -14,10 +14,10 @@ from src.agent.board_tools import (
     SEARCH_CARDS_TOOL_NAME,
     SUMMARY_TOOL_NAME,
     format_board_summary,
-    format_card_search_result,
     search_cards_tool_schema,
     summary_tool_schema,
     validate_search_cards_args,
+    validate_summary_args,
 )
 from src.agent.groq_model import GroqResponsesModel
 from src.agent.retriever import HybridSearchRetriever
@@ -30,7 +30,7 @@ from src.agent.runner import (
     run,
 )
 from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
-from src.agent.tools import TOOL_NAME, tool_schema, validate_query
+from src.agent.tools import TOOL_NAME, check_board_scope, tool_schema, validate_query
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
@@ -52,20 +52,6 @@ def build_default_tool_registry(
         q = validate_query(args, max_query_chars=lim.max_query_chars)
         chunks = tuple(retriever.search(q, board_id=ctx.board_id, top_k=lim.max_chunks))
         return ToolExecutionResult(
-            content=json.dumps(
-                {
-                    "chunks": [
-                        {
-                            "label": f"[S{i + 1}]",
-                            "content": c.content,
-                            "document_id": c.document_id,
-                            "chunk_id": c.chunk_id,
-                            "page_number": c.page_number,
-                        }
-                        for i, c in enumerate(chunks)
-                    ]
-                }
-            ),
             evidence_chunks=chunks,
             is_empty_result=len(chunks) == 0,
         )
@@ -77,14 +63,21 @@ def build_default_tool_registry(
     )
 
     if board_provider is not None:
+
+        def _handle_summary(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            validate_summary_args(args)
+            summary = board_provider.get_board_summary(ctx.board_id)
+            board_id = check_board_scope(summary.board_id, ctx.board_id)
+            return ToolExecutionResult(
+                content=format_board_summary(replace(summary, board_id=board_id))
+            )
+
         registry.register(
             SUMMARY_TOOL_NAME,
             lambda lim: summary_tool_schema(),
-            lambda ctx, args, lim: ToolExecutionResult(
-                content=format_board_summary(
-                    board_provider.get_board_summary(ctx.board_id)
-                )
-            ),
+            _handle_summary,
         )
 
         def _handle_card_search(
@@ -101,11 +94,10 @@ def build_default_tool_registry(
                 is_overdue=parsed.get("is_overdue"),
                 limit=parsed.get("limit", 20),
             )
-            fmt_text, cards = format_card_search_result(search_res)
             return ToolExecutionResult(
-                content=fmt_text,
-                evidence_cards=cards,
+                evidence_cards=search_res.cards,
                 is_empty_result=search_res.total_count == 0,
+                card_search_result=search_res,
             )
 
         registry.register(

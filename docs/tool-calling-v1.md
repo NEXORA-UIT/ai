@@ -22,7 +22,9 @@ provider output items (including reasoning) in memory. The adapter serializes
 only the history supplied by that invocation; it holds no conversation state.
 Close the adapter only after all invocations using its HTTP client have finished.
 
-The only declared function is `search_board_documents(query)`. Board scope
+The legacy retriever-only runner declares `search_board_documents(query)`.
+The default service registry also declares `get_board_summary()` and
+`search_board_cards(...)` when a Board provider is configured. Board scope
 comes from `RequestContext`, never from model arguments. Responses uses
 `function_call` and `function_call_output`, linked by the unchanged `call_id`.
 Full output items, including plain-text reasoning, are replayed in memory.
@@ -86,22 +88,61 @@ These fields describe the latest adapter operation and are not request-local
 diagnostics when the adapter is shared concurrently; use each run's result for
 its failure classification.
 
-## Integration still pending
+## Existing service and evidence flow
 
-On `feat/ai-tool-calling-groq` at base HEAD
-`580ecc30abd88c0323a2d8047bb0eacbb5bba432`, `src/retrieval/dense.py` already
-implements `search_by_text` and returns `RetrievedChunk` objects. The bridge from
-the tool contract to this implementation is still pending: implement
-`Retriever.search` by calling
-`search_by_text(query, board_id=board_id, top_k=top_k)` and projecting only
-`board_id`, `document_id`, `chunk_id`, `content`, and nullable `page_number`
-into `EvidenceChunk`. Do not forward retrieval-only fields such as `storage_key`
-or ranking metadata. The runner continues to validate every returned Board before
-sending evidence. Acceptance against the real database and embedding/retrieval
-pipeline has not been completed; fake-retriever tests do not establish it.
+`HybridSearchRetriever` in `src/agent/retriever.py` implements `Retriever.search`
+using the Board-scoped hybrid `search_documents` pipeline (dense/BM25, fusion
+and reranking). It projects only `board_id`, `document_id`, `chunk_id`, `content`
+and nullable `page_number` into `EvidenceChunk`; storage keys and ranking metadata
+are excluded.
 
-`src/main.py` currently exposes only `/health`. End-to-end acceptance awaits
-the internal Express/Python route, DTO and authentication/Board authorization
-contract, plus Backend lookup of `document_id` for opening the source with
-access checks and page location. Model/fake-retriever tests do not constitute
-Express → Python → retrieval → model → source-opening acceptance.
+`chat_with_agent` builds a default registry when a Board provider is available.
+`BACKEND_INTERNAL_URL` selects the HTTP provider and requires
+`INTERNAL_SERVICE_KEY`; `BACKEND_INTERNAL_TIMEOUT_SECONDS` defaults to 10 seconds.
+It calls `/api/v1/internal/boards/{board_id}/summary` and
+`/api/v1/internal/boards/{board_id}/cards/search` with `X-Internal-Service-Key`.
+Without that URL, `DATABASE_URL` selects the direct PostgreSQL Board provider.
+Without either provider, document queries use the legacy retriever-only path.
+
+The runner owns evidence for each request. It validates document scope, deduplicates
+document/chunk identities, applies the cumulative `max_chunks` and
+`max_context_chars` document-content budgets, and only then serializes the accepted
+chunks and citation mappings. A duplicate document is not sent again or charged
+again; earlier `[S1]` labels remain valid. If no returned chunk fits and there is
+no earlier document evidence, the run stops with `insufficient_evidence` /
+`context_budget` before another model request. Card identities retain their
+request-wide `[C1]` labels and first supplied snapshots across searches; duplicate
+cards are emitted once per search result. Card search limits remain separate from
+the document chunk budget.
+
+Summary arguments are validated before invoking the provider. Both the HTTP
+provider and default summary handler normalize and check the returned Board UUID;
+a foreign or invalid summary returns `evidence_scope_error` through `RunResult`
+before another model call. Registry document scope errors also return that result
+instead of escaping the runner. Malformed document metadata keeps the legacy
+`retrieval_error` classification. PostgreSQL searches, list counts and overdue
+counts require both the Card and its List to belong to the authorized Board.
+
+`src/main.py` registers the internal `POST /v1/agent/chat` route alongside health,
+document, search and answer routes. Chat requires the configured
+`AI_SERVICE_API_KEY` bearer credential. Express must authorize the user for the
+Board before calling this internal boundary. The response DTO includes fixed
+status/reason codes, the answer, document citations and referenced card IDs/titles.
+Provider resources created by the service are closed after the request; injected
+providers remain owned by their caller.
+
+## Acceptance still pending
+
+Offline tests cover the default registry/service, actual model HTTP serialization
+through MockTransport, citation/card mapping and rejection of foreign summary
+responses. `tests/agent/test_postgres_board_scope.py` additionally exercises the
+real provider against a disposable `nexora_ai_retrieval_test` database selected by
+`TEST_BOARD_DATABASE_URL`; it owns a unique schema containing two Boards and
+intentionally mismatched Card/List foreign keys, then removes that schema.
+
+These tests do not establish live Express → FastAPI → provider → model →
+source-opening acceptance. The actual Backend card JSON contract and Board
+filtering, public user authorization, network behavior, archive/concurrency races,
+embedding/retrieval against live data and access-checked document/card opening
+still require integration acceptance. Do not treat mock HTTP tests or the isolated
+PostgreSQL fixture as acceptance of the shared project database or live Backend.

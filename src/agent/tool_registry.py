@@ -4,16 +4,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from src.agent.models import CardSummary
+from src.agent.models import CardSearchResult, CardSummary
 from src.agent.tools import EvidenceChunk, InvalidArguments
 
 
 @dataclass(frozen=True, slots=True)
 class ToolExecutionResult:
-    content: str
+    content: str = ""
     evidence_chunks: tuple[EvidenceChunk, ...] = ()
     evidence_cards: tuple[CardSummary, ...] = ()
     is_empty_result: bool = False
+    card_search_result: CardSearchResult | None = None
 
 
 ToolSchemaFn = Callable[[Any], dict[str, object]]

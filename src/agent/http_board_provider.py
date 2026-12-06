@@ -13,6 +13,7 @@ from src.agent.models import (
     CardSearchResult,
     CardSummary,
 )
+from src.agent.tools import check_board_scope
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
@@ -108,6 +109,7 @@ class HttpBoardDataProvider(BoardDataProvider):
         """Fetch high-level board summary metrics via Backend Internal API."""
         endpoint = f"/api/v1/internal/boards/{board_id}/summary"
         data = self._get(endpoint, board_id=board_id)
+        scoped_board_id = check_board_scope(data.get("board_id"), board_id)
 
         lists = tuple(
             BoardListSummary(
@@ -119,7 +121,7 @@ class HttpBoardDataProvider(BoardDataProvider):
             for lst in (data.get("lists") or ())
         )
         return BoardSummary(
-            board_id=str(data["board_id"]),
+            board_id=scoped_board_id,
             title=str(data.get("title", "")),
             total_cards=int(data.get("total_cards", 0)),
             overdue_cards=int(data.get("overdue_cards", 0)),

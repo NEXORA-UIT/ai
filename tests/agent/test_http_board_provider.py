@@ -343,3 +343,39 @@ def test_search_board_cards_clamps_limit_and_serializes_false_overdue():
 
     res = provider.search_board_cards(board_id, is_overdue=False, limit=999)
     assert res.total_count == 0
+
+
+@pytest.mark.parametrize(
+    "returned_board", ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "malformed", None]
+)
+def test_summary_rejects_wrong_or_invalid_board_scope(returned_board):
+    with HttpBoardDataProvider(
+        "http://test-backend",
+        "synthetic-key",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"board_id": returned_board, "title": "Foreign secret"},
+            )
+        ),
+    ) as provider:
+        with pytest.raises(ValueError, match="^evidence_scope_error$"):
+            provider.get_board_summary("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+
+def test_summary_normalizes_equivalent_uuid_before_returning_scope():
+    with HttpBoardDataProvider(
+        "http://test-backend",
+        "synthetic-key",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "board_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "title": "Same Board",
+                },
+            )
+        ),
+    ) as provider:
+        summary = provider.get_board_summary("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    assert summary.board_id == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"

@@ -1,7 +1,4 @@
-(
-    "Interactive CLI tool to test BGE-M3 dense retrieval search "
-    "against PostgreSQL/pgvector."
-)
+"""Interactive CLI for BGE-M3 dense retrieval search against PostgreSQL/pgvector."""
 
 import argparse
 import os
@@ -80,7 +77,7 @@ def main() -> int:
     print("=" * 60)
     print("NEXORA RAG - BGE-M3 DENSE RETRIEVAL")
     print("=" * 60)
-    print(f"Câu hỏi:   \"{args.question}\"")
+    print(f'Câu hỏi:   "{args.question}"')
     print(f"Board ID:  {args.board_id}")
     print(f"Top-K:     {args.top_k}")
     print("-" * 60)
@@ -116,7 +113,7 @@ def main() -> int:
         )
         print(f"    Document ID:  {r.document_id}")
         print("    Nội dung:")
-        print(f"    \"\"\"{r.content.strip()[:250]}...\"\"\"")
+        print(f'    """{r.content.strip()[:250]}..."""')
         print("-" * 60)
 
     return 0
