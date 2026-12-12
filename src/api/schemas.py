@@ -107,3 +107,60 @@ class AnswerResponse(BaseModel):
     answer: str
     refused: bool
     citations: list[CitationResponse]
+
+
+class AgentCitation(BaseModel):
+    """Verified citation returned by the Agent."""
+
+    label: str
+    document_id: str
+    chunk_id: str
+    page_number: int | None = None
+
+
+class AgentCardReference(BaseModel):
+    """Verified card reference returned by the Agent."""
+
+    label: str
+    card_id: str
+    title: str
+
+
+class AgentChatRequest(BaseModel):
+    """Board-scoped Agent chat request."""
+
+    question: str = Field(
+        min_length=1,
+        description="Question for the agent to answer using Board documents",
+    )
+    board_id: UUID = Field(description="UUID of the caller-authorized Board")
+    top_k: Annotated[
+        int,
+        Field(
+            default=5,
+            ge=1,
+            le=MAX_SEARCH_TOP_K,
+            strict=True,
+            description="Maximum number of chunks the agent can retrieve",
+        ),
+    ] = 5
+
+    @field_validator("question")
+    @classmethod
+    def question_must_contain_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(QUESTION_TEXT_REQUIRED)
+        return value.strip()
+
+
+class AgentChatResponse(BaseModel):
+    """Agent response with grounded answer, execution status, and verified citations."""
+
+    request_id: str
+    board_id: UUID
+    question: str
+    status: str
+    reason_code: str
+    answer: str | None = None
+    citations: list[AgentCitation] = Field(default_factory=list)
+    referenced_cards: list[AgentCardReference] = Field(default_factory=list)

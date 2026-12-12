@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys as _sys
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -130,3 +131,8 @@ def search_documents(
         board_id=str(board_uuid),
         chunks=public_chunks,
     )
+
+
+# Preserve callable package export when this submodule is imported directly
+if "src.retrieval" in _sys.modules:
+    _sys.modules["src.retrieval"].search_documents = search_documents
