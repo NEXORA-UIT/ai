@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. User selected sequential work in this session, independent review before each commit.
 
-**Status:** APPROVED trong chat2026-12-12. Task1 commit3cba6aa, Task2 commitfd069c5. Task3 code đã unit-test/review, DB integration5ca còn BLOCKED nên chưa complete. Task4–5 chưa bắt đầu; chưa được push/PR.
+**Status:** APPROVED trong chat2026-12-12. Task1 commit3cba6aa, Task2 commitfd069c5, Task3 code53dd9e3 và gate DB native đã đạt5PASS. Fullsuite690passed/37skipped, review độc lập sạch. Task1–3 complete; Task4–5 chưa bắt đầu; chưa được push/PR.
 
 **Goal:** Chuyển ingestion/retrieval sang Gemini và lập chỉ mục lại tài liệu cũ từng board, giữ file gốc.
 
@@ -91,12 +91,12 @@ Không sửa repo Backend/Frontend trong PR AI #6.
 - `retrieve_hybrid`/`search_documents` giữ giới hạn top-k và projection; bỏ cross-encoder, score compatibility alias theo spec.
 
 - [x] Viết test unit fail cho full fingerprint/filter/enum và chọn RRF;5test SQL/lock thật cũng đã viết nhưng đang SKIPPED, chưa xác nhận RED/GREEN trên DB.
-- [ ] Chạy test PostgreSQL hai connection và Prisma schema thật; Docker Engine500, chưa có PRISMA_TEST_DATABASE_URL. Không coi code/test đã viết là bước này hoàn thành.
+- [x] Chạy test PostgreSQL hai connection và Prisma schema thật:5PASS trên PG17.12/pgvector0.8.7 native port55433,17Prisma migrations. Snapshot schema trùng merged Backend stagingc534c91; evidence native-pg17-results.md.
 - [x] Viết test API: `/search`, `/answer`, `/agent/chat` trả503 KB_REINDEXING trước cloud/LLM khi guard báo bảo trì; `/documents` upload bị chặn trước stage/record mutation. Domain error không bị generic catch hoặc runner nuốt.
 - [x] Tests unit mới đã quan sát RED13; regression cleanup từ review đã quan sát RED6 rồi GREEN. DB ghi BLOCKED riêng.
 - [x] Triển khai SQL/fingerprint, guard và API mapper; wrapper public retrieval/ingestion dùng guard, reindex sau này dùng context đã sở hữu. Bọc toàn bộ retrieval cần thiết trong shared scope, không chỉ bước HTTP đầu tiên.
 - [x] Thay rerank bằng RRF stable top-k; cập nhật answering, agent retriever và evaluation adapter để không gọi CrossEncoder. Giữ response field cũ, mô tả alias trong docs/API schema.
-- [ ] Chạy `uv run pytest tests/retrieval tests/persistence tests/api tests/agent tests/answering -q`; DB tests dùng schema Prisma test thật. Xác minh hai board, soft delete, guard và giữ response shape.
+- [x] Chạy toàn suite bao gồm các nhóm trên với PRISMA_TEST_DATABASE_URL riêng:690passed/37skipped;5DB mới thật sự PASS (không còn skip). Xác minh hai board, soft delete, enum/fingerprint/guard; reviewer tự rerun5PASS. Không dùng bootstrap thay Prisma.
 - [x] Ruff/format, review và lưu tiến độ bằng commit local `feat(retrieval): enforce Gemini index compatibility and board maintenance`; không đồng nghĩa Task3 đã nghiệm thu DB. Evidence task3-results.md ghi685pass42skip, gồm5DB-blocked.
 
 ## Task 4: Lệnh lập chỉ mục lại từ file gốc

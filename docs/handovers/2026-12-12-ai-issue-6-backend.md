@@ -25,7 +25,7 @@ DB test đã migrate bằng Prisma; board mẫu có ≥2 file gốc; kiểm tra 
 
 ## Cập nhật Task3
 
-AI đã có guard shared/exclusive, full fingerprint SQL, lỗi503 và seam marker; chưa có lệnh reindex (Task4). DB gate còn blocked: Docker Engine500, PR14 chưa merge. Test mới nhận PRISMA_TEST_DATABASE_URL trỏ DB disposable đã migrate từ Backend, không dùng bootstrap AI.
+AI đã có guard shared/exclusive, full fingerprint SQL, lỗi503 và seam marker; chưa có lệnh reindex (Task4). DB gate đã đạt: PostgreSQL17.12/pgvector0.8.7 native port55433,17Prisma migrations,5test thậtPASS. PR14 đã merge; Prisma tree snapshot20c872b trùng stagingc534c91. Test dùng PRISMA_TEST_DATABASE_URL riêng, không dùng bootstrap AI hoặc DB nhóm. Backend/AI runtime DATABASE_URL vẫn chưa được đổi sang instance test này.
 
 Backend phải giữ cùng một dedicated DB connection trong toàn bộ session advisory lock → kiểm tra marker → thao tác → unlock. Không lấy lock và unlock bằng hai Prisma pooled query độc lập: có thể dùng hai connection khác nhau và để lock bị giữ lại. Nếu dùng transaction-scoped locks thì phải thiết kế thời gian transaction riêng, không giữ transaction mở trong lúc chờ cloud; cần hai bên xác nhận trước tích hợp.
 

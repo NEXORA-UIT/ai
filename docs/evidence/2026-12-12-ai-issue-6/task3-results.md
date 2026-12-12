@@ -2,7 +2,7 @@
 
 Base `fd069c5`, nhánh `feat/ws2-gemini-embedding`.
 
-**Trạng thái: code đã qua unit/regression và review; chưa nghiệm thu DB thật.** Chưa hoàn tất toàn bộ Task3, chưa đóng issue#6, chưa push/PR. Lệnh reindex thuộc Task4 chưa viết.
+**Cập nhật: gate DB đã được giải tỏa bằng PostgreSQL17/pgvector native.** Xem `native-pg17-results.md`:5testDB thật PASS và fullsuite690passed/37skipped. Nội dung phía dưới giữ lịch sử lần commit53dd9e3 khi còn BLOCKED; không phải trạng thái DB hiện tại. Chưa đóng issue#6, chưa push/PR. Lệnh reindex thuộc Task4 chưa viết.
 
 ## Phần code
 
@@ -33,7 +33,7 @@ Unit tests callers thay control-DB I/O bằng connection double trong tests/conf
 
 Raw logs: `raw/task3-red.log`, `task3-core-green.log`, `task3-review-red.log`, `task3-final-suite.log`, `task3-prisma-blocked.log`, `task3-final-ruff.log`, `task3-format.log`. Audit: `task3-audit.json`.
 
-## DB integration đang bị chặn
+## DB integration từng bị chặn — đã được giải tỏa, giữ lịch sử
 
 Đã viết5test thật trong `tests/persistence/test_board_index_prisma.py`:
 
