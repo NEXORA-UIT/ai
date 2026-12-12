@@ -35,7 +35,7 @@ Văn bản thô (raw_text), siêu dữ liệu (metadata), dấu ngắt trang (\x
 6. Tính toán Page Spans chính xác theo [start_offset, end_offset) trên cleaned_text (với PDF có form feed).
   │
   ▼ [CleanedDocument]
-Sẵn sàng cho các phase tiếp theo (Chunking, Embedding BGE-M3).
+Sẵn sàng cho các phase tiếp theo (Chunking, Embedding Gemini).
 ```
 
 ---

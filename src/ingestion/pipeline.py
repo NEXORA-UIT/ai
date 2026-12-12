@@ -164,7 +164,7 @@ def extract_clean_chunk_and_embed(
         token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
-        batch_size: Inference batch size for document embedding (default 2).
+        batch_size: Inference batch size for document embedding (default 8).
         tika_endpoint: Optional override for Apache Tika endpoint.
         timeout: HTTP timeout in seconds.
         max_file_size_bytes: Maximum allowed file size limit.

@@ -4,9 +4,7 @@ from importlib.metadata import version
 from typing import Protocol
 
 import tiktoken
-from tokenizers import Tokenizer
 
-from src.embedding.config import DEFAULT_MODEL_ID, DEFAULT_MODEL_REVISION
 from src.ingestion.exceptions import TokenizerLoadError
 
 
@@ -78,51 +76,3 @@ class TiktokenTokenCounter:
     def encode_ids(self, text: str, add_special_tokens: bool = False) -> list[int]:
         # cl100k_base adds no BOS/EOS tokens, including for legacy callers asking so.
         return self._encoding.encode_ordinary(text)
-
-
-class BgeM3Tokenizer:
-    """Wrapper around Hugging Face tokenizers for BAAI/bge-m3.
-
-    Loads only the tokenizer metadata/vocabulary without model weights.
-    Explicitly disables padding and truncation to count full documents.
-    """
-
-    def __init__(
-        self,
-        model_id: str = DEFAULT_MODEL_ID,
-        revision: str = DEFAULT_MODEL_REVISION,
-    ) -> None:
-        self.model_id = model_id
-        self._revision = revision
-        try:
-            self._tokenizer = Tokenizer.from_pretrained(model_id, revision=revision)
-        except Exception as exc:
-            raise TokenizerLoadError(
-                f"Failed to load tokenizer '{model_id}' (revision: {revision}): {exc}"
-            ) from exc
-
-        # Explicitly ensure tokenizer counts all tokens without truncation or padding
-        self._tokenizer.no_padding()
-        self._tokenizer.no_truncation()
-
-    @property
-    def name(self) -> str:
-        return self.model_id
-
-    @property
-    def revision(self) -> str:
-        return self._revision
-
-    def count_tokens(self, text: str, add_special_tokens: bool = False) -> int:
-        """Return token count for text. Returns 0 for empty or whitespace-only text."""
-        if not text or text.isspace():
-            return 0
-        encoding = self._tokenizer.encode(text, add_special_tokens=add_special_tokens)
-        return len(encoding.ids)
-
-    def encode_ids(self, text: str, add_special_tokens: bool = False) -> list[int]:
-        """Encode text to token IDs list."""
-        if not text or text.isspace():
-            return []
-        encoding = self._tokenizer.encode(text, add_special_tokens=add_special_tokens)
-        return list(encoding.ids)

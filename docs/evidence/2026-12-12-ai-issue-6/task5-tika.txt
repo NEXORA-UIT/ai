@@ -1,0 +1,14 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- <repo>\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: <repo>
+configfile: pyproject.toml
+plugins: anyio-4.15.1
+collecting ... collected 4 items
+
+tests/ingestion/extraction/test_integration_tika.py::TestTikaLiveIntegration::test_extract_vietnamese_txt PASSED [ 25%]
+tests/ingestion/extraction/test_integration_tika.py::TestTikaLiveIntegration::test_extract_docx_with_headings_and_lists PASSED [ 50%]
+tests/ingestion/extraction/test_integration_tika.py::TestTikaLiveIntegration::test_extract_multipage_pdf_and_page_spans PASSED [ 75%]
+tests/ingestion/extraction/test_integration_tika.py::TestTikaLiveIntegration::test_non_text_pdf_raises_empty_document_error_without_ocr PASSED [100%]
+
+============================== 4 passed in 1.06s ==============================

@@ -16,14 +16,13 @@ from src.retrieval.workflow import retrieve_hybrid
 
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
-    from src.reranking.cross_encoder import Reranker
 
 
 def build_retrieval_variants(
     *,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> Mapping[str, RetrievalCallable]:
     """Select shared stages; legacy C is now an RRF top-k alias, not a cross-encoder."""
 

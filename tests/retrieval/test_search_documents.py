@@ -173,16 +173,10 @@ def test_empty_corpus_returns_typed_result_without_loading_reranker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = import_module("src.retrieval.workflow")
-    reranking = import_module("src.reranking.select")
     monkeypatch.setattr(
         module,
         "search_candidates",
         lambda *_args, **_kwargs: _candidate_search(HybridCandidates([], [])),
-    )
-    monkeypatch.setattr(
-        reranking,
-        "get_default_reranker",
-        MagicMock(side_effect=AssertionError("loaded")),
     )
 
     result = search_documents("valid question", _BOARD_A)

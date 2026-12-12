@@ -54,6 +54,8 @@ Reviewer `review_ai6_task1`, đọc diff chưa commit so với base4fe136d và a
 
 ## Files bằng chứng đi kèm
 
+- `task5-results.md`: trạng thái cuối Cloud-First, gỡ dependency local, smoke Gemini/Tika/Prisma thật, review toàn nhánh và các giới hạn bàn giao.
+- `task5-live-environment.json`, `task5-cloud.txt`, `task5-tika.txt`: version/hash của nguồn mẫu và output các test thật; không chứa key hoặc URL DB private.
 - `task4-results.md`: lệnh reindex từng board, nguồn gốc/marker/CLI và DB thật; phân biệt vector giả lập với smoke cloud Task5.
 - `native-pg17-results.md`: cập nhật mới nhất,5testDB thật PASS, fullsuite690/37, gateDB Task3 đã được giải tỏa.
 - `task3-results.md`: lịch sử code/review Task3 tại53dd9e3 và lý do DB từng bị chặn.

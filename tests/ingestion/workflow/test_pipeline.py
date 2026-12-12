@@ -100,7 +100,7 @@ class TestPipeline:
             ):
                 tika.return_value.extract_file.return_value = extraction
                 model = factory.return_value
-                model.model_name = "BAAI/bge-m3"
+                model.model_name = "gemini-embedding-001"
                 model.revision = "test-revision"
                 model.dimension = 1024
                 model.embed_chunks.side_effect = lambda chunks, **_: [
@@ -110,7 +110,7 @@ class TestPipeline:
                 counter = WhitespaceTokenCounter()
                 extract_clean_chunk_and_embed(file_path, token_counter=counter)
                 extract_clean_chunk_and_embed(
-                    file_path, token_counter=counter, batch_size=8
+                    file_path, token_counter=counter, batch_size=3
                 )
 
                 assert get_default_embedder() is model
@@ -118,7 +118,7 @@ class TestPipeline:
                 assert [
                     call.kwargs["batch_size"]
                     for call in model.embed_chunks.call_args_list
-                ] == [2, 8]
+                ] == [8, 3]
         finally:
             _cached_embedder.cache_clear()
 
@@ -337,8 +337,8 @@ class TestPipeline:
         )
 
         mock_embedder = MagicMock()
-        mock_embedder.model_name = "BAAI/bge-m3"
-        mock_embedder.revision = "5617a9f61b028005a4858fdac845db406aefb181"
+        mock_embedder.model_name = "gemini-embedding-001"
+        mock_embedder.revision = "gemini-embedding-001:retrieval-v1"
         mock_embedder.dimension = 1024
         mock_embedder.embed_chunks.side_effect = lambda chunks, batch_size=8: [
             EmbeddedChunk(chunk=c, dense_embedding=[0.05] * 1024) for c in chunks
@@ -381,15 +381,15 @@ class TestPipeline:
 
         with (
             patch("src.ingestion.pipeline.TikaClient") as mock_client_cls,
-            patch("src.embedding.embedder.BgeM3Embedder") as mock_embedder_cls,
+            patch("src.embedding.runtime.get_default_embedder") as mock_embedder_cls,
         ):
             mock_client = MagicMock()
             mock_client.extract_file.return_value = mock_extraction
             mock_client_cls.return_value = mock_client
 
             mock_embedder = MagicMock()
-            mock_embedder.model_name = "BAAI/bge-m3"
-            mock_embedder.revision = "5617a9f61b028005a4858fdac845db406aefb181"
+            mock_embedder.model_name = "gemini-embedding-001"
+            mock_embedder.revision = "gemini-embedding-001:retrieval-v1"
             mock_embedder.dimension = 1024
             mock_embedder.embed_chunks.side_effect = lambda chunks, batch_size=8: [
                 EmbeddedChunk(chunk=c, dense_embedding=[0.05] * 1024) for c in chunks
@@ -424,7 +424,8 @@ class TestPipeline:
                 assert "DENSE EMBEDDING PREVIEW" in captured.out
                 assert "Total Vectors:     1" in captured.out
                 assert "Vector Dimension:  1024" in captured.out
-            mock_embedder.load_model.assert_called_once_with()
+            mock_embedder_cls.assert_called_once_with()
+            mock_embedder.load_model.assert_not_called()
             mock_embedder._get_model.assert_not_called()
 
     def test_preview_cli_rejects_invalid_batch_size_early(
@@ -452,3 +453,22 @@ class TestPipeline:
 
             captured = capsys.readouterr()
             assert "[ERROR] batch-size must be >= 1" in captured.err
+
+
+def test_default_ingestion_uses_cloud_batch_eight(tmp_path):
+    source = tmp_path / "batch.txt"
+    source.write_text("Nexora Gemini ingestion contract.", encoding="utf-8")
+    model = MagicMock(
+        model_name="gemini-embedding-001",
+        revision="gemini-embedding-001:retrieval-v1",
+        dimension=1024,
+    )
+    model.embed_chunks.side_effect = lambda chunks, batch_size: [
+        EmbeddedChunk(chunk=chunk, dense_embedding=[1.0] + [0.0] * 1023)
+        for chunk in chunks
+    ]
+    from src.ingestion.pipeline import extract_clean_chunk_and_embed
+
+    *_, result = extract_clean_chunk_and_embed(source, embedder=model)
+    assert result.total_chunks > 0
+    assert model.embed_chunks.call_args.kwargs["batch_size"] == 8

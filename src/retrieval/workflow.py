@@ -15,7 +15,6 @@ from src.retrieval.schemas import FusedChunk, RerankedChunk
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
     from src.persistence.postgres import ConnectionProvider
-    from src.reranking.cross_encoder import Reranker
 
 
 @dataclass(frozen=True)
@@ -36,7 +35,7 @@ def retrieve_hybrid(
     run_rerank: bool = True,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> HybridSearchResult:
     """Run the hybrid stages used by search, answering and evaluation."""
     result = search_candidates(

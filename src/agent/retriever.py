@@ -11,7 +11,6 @@ from src.agent.tools import EvidenceChunk, Retriever
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
     from src.persistence.postgres import ConnectionProvider
-    from src.reranking.cross_encoder import Reranker
 
 
 class HybridSearchRetriever(Retriever):
@@ -28,7 +27,7 @@ class HybridSearchRetriever(Retriever):
         candidate_k: int | None = None,
         embedder: Embedder | None = None,
         storage: ConnectionProvider | None = None,
-        reranker: Reranker | None = None,
+        reranker: object | None = None,
     ) -> None:
         self._candidate_k = candidate_k
         self._embedder = embedder

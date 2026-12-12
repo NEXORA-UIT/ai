@@ -118,15 +118,15 @@ Không sửa repo Backend/Frontend trong PR AI #6.
 
 **Files:** cleanup + evidence ở file map; cập nhật `.env.example`, README, test markers/fixtures và test legacy không còn phản ánh runtime. Không chỉ skip toàn bộ test cũ để có màu xanh.
 
-- [ ] Rà `rg -n 'BgeM3|BAAI/|sentence_transformers|import torch|from tokenizers|CrossEncoder|AI_RERANK|HF_HUB' src scripts evaluation tests` và container/config files; phân biệt dữ liệu lịch sử để test loại BGE với code còn thực thi local model.
-- [ ] Chuyển hết caller ingestion preview/search/evaluation/startup; gỡ local embedder/reranker cùng torch/sentence-transformers/tokenizers và nguồn index CPU trong pyproject/uv.lock. Nếu numpy còn được import, khai báo trực tiếp hoặc bỏ import; không dựa vào dependency bắc cầu bị gỡ.
-- [ ] Thay test BGE bằng test contract Gemini tương ứng; giữ test chống trộn fingerprint cũ. Test lazy imports/entrypoints bảo đảm không cần thư viện local model hoặc cloud call lúc import.
-- [ ] Viết smoke cloud opt-in có marker `cloud`, dùng key thật từ môi trường, không commit key. Xác nhận 1024/norm/task thực tế và bộ mẫu retrieval nhỏ có nội dung biết trước.
-- [ ] Với Backend đã bàn giao: chạy migrate trên DB test sạch, Tika thật, reindex board mẫu ≥2 tài liệu rồi query; ghi manifest đã che thông tin, SHA, phiên bản SDK/DB, lệnh/exit code, expected vs actual, pass/fail/skip. Nếu thiếu dependency ghi chưa nghiệm thu, không đóng #6.
-- [ ] Chạy `uv run ruff check .`; `uv run ruff format --check <changed-python-files>`; `uv run pytest`. Chạy cloud/DB/Tika opt-in riêng, không cho tests mặc định âm thầm phát sinh chi phí cloud.
-- [ ] Dependency audit trước commit (`uvx pip-audit` quét environment/lock export của dự án, không môi trường của chính pip-audit); phân loại phát hiện và ghi evidence. Không tự nâng toàn bộ dependency ngoài scope để che cảnh báo.
-- [ ] Cập nhật handover Backend theo schema/lock/marker/code thực tế; không thay repo khác hoặc đăng GitHub khi chưa được yêu cầu.
-- [ ] Review độc lập trước commit `refactor(ai): remove local models and document Gemini migration evidence`. Sửa mọi lỗi quan trọng rồi chạy lại checks bị ảnh hưởng.
+- [x] Rà `rg -n 'BgeM3|BAAI/|sentence_transformers|import torch|from tokenizers|CrossEncoder|AI_RERANK|HF_HUB' src scripts evaluation tests` và container/config files; phân biệt dữ liệu lịch sử để test loại BGE với code còn thực thi local model.
+- [x] Chuyển hết caller ingestion preview/search/evaluation/startup; gỡ local embedder/reranker cùng torch/sentence-transformers/tokenizers và nguồn index CPU trong pyproject/uv.lock. Nếu numpy còn được import, khai báo trực tiếp hoặc bỏ import; không dựa vào dependency bắc cầu bị gỡ.
+- [x] Thay test BGE bằng test contract Gemini tương ứng; giữ test chống trộn fingerprint cũ. Test lazy imports/entrypoints bảo đảm không cần thư viện local model hoặc cloud call lúc import.
+- [x] Viết smoke cloud opt-in có marker `cloud`, dùng key thật từ môi trường, không commit key. Xác nhận 1024/norm/task thực tế và bộ mẫu retrieval nhỏ có nội dung biết trước.
+- [x] Với Backend đã bàn giao: chạy migrate trên DB test sạch, Tika thật, reindex board mẫu ≥2 tài liệu rồi query; ghi manifest đã che thông tin, SHA, phiên bản SDK/DB, lệnh/exit code, expected vs actual, pass/fail/skip. Nếu thiếu dependency ghi chưa nghiệm thu, không đóng #6.
+- [x] Chạy `uv run ruff check .`; `uv run ruff format --check <changed-python-files>`; `uv run pytest`. Chạy cloud/DB/Tika opt-in riêng, không cho tests mặc định âm thầm phát sinh chi phí cloud.
+- [x] Dependency audit trước commit (`uvx pip-audit` quét environment/lock export của dự án, không môi trường của chính pip-audit); phân loại phát hiện và ghi evidence. Không tự nâng toàn bộ dependency ngoài scope để che cảnh báo.
+- [x] Cập nhật handover Backend theo schema/lock/marker/code thực tế; không thay repo khác hoặc đăng GitHub khi chưa được yêu cầu.
+- [x] Review độc lập trước commit `refactor(ai): remove local models and document Gemini migration evidence`. Sửa mọi lỗi quan trọng rồi chạy lại checks bị ảnh hưởng.
 
 ## Trình tự commit và nghiệm thu
 

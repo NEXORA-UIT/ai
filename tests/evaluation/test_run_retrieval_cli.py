@@ -66,3 +66,28 @@ def test_database_preflight_checks_connected_name_and_seeded_chunk_scope() -> No
 
     assert cursor.execute.call_count == 2
     connection.close.assert_called_once_with()
+
+
+def test_cli_rejects_legacy_frozen_corpus_before_database(
+    monkeypatch, tmp_path, capsys
+):
+    from evaluation import run_retrieval_cli as cli
+
+    storage = MagicMock(side_effect=AssertionError("DB must not be opened"))
+    monkeypatch.setattr(cli, "DocumentStorage", storage)
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://u:p@localhost/eval_test")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--dataset",
+                "evaluation/golden/synthetic",
+                "--allow-synthetic-correctness",
+                "--expected-database-name",
+                "eval_test",
+                "--output-dir",
+                str(tmp_path),
+            ]
+        )
+    assert exc.value.code == 2
+    assert "Gemini" in capsys.readouterr().err
+    storage.assert_not_called()

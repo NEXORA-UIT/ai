@@ -21,7 +21,6 @@ from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
-    from src.reranking.cross_encoder import Reranker
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -62,7 +61,7 @@ def retrieve_reranked_chunks(
     candidate_k: int = DEFAULT_CANDIDATE_K,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> list[RerankedChunk]:
     """Return scoped evidence with database-backed provenance for generation."""
     board_uuid = _validate_inputs(question, board_id, top_k, candidate_k)
@@ -97,7 +96,7 @@ def search_documents(
     candidate_k: int = DEFAULT_CANDIDATE_K,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> SearchResult:
     """Retrieve and rerank public chunks for one caller-authorized Board scope.
 

@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from uuid import UUID
 
 from src.retrieval.fusion import fuse_rrf
 from src.retrieval.schemas import FusedChunk, HybridCandidates, RerankedChunk
-
-if TYPE_CHECKING:
-    from src.reranking.cross_encoder import Reranker
 
 
 def fuse_candidates(
@@ -25,7 +21,7 @@ def rerank_fused_candidates(
     fused: list[FusedChunk],
     *,
     top_k: int,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> list[RerankedChunk]:
     """Compatibility name: select RRF top-k; ignore deprecated reranker input."""
     if any(hit.source.board_id != str(board_id) for hit in fused):

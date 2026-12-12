@@ -1,14 +1,11 @@
 """Integration tests for chunker with real BGE-M3 tokenizer."""
 
-import pytest
-
 from src.documents.models import CleanedDocument
 from src.ingestion.chunking.chunker import chunk_document
-from src.ingestion.chunking.tokenizer import BgeM3Tokenizer
+from src.ingestion.chunking.tokenizer import TiktokenTokenCounter
 
 
-@pytest.mark.integration
-def test_bge_m3_chunking_vietnamese_text():
+def test_tiktoken_chunking_vietnamese_text():
     text = (
         "# Hệ Thống Quản Lý Dự Án Nexora\n\n"
         "Nexora là nền tảng quản lý dự án thông minh tích hợp AI Agent.\n\n"
@@ -23,7 +20,7 @@ def test_bge_m3_chunking_vietnamese_text():
         file_name="nexora_intro.txt",
         mime_type="text/plain",
     )
-    tokenizer = BgeM3Tokenizer()
+    tokenizer = TiktokenTokenCounter()
 
     # Chunk with 50 tokens max, overlap 10 tokens
     chunked = chunk_document(
@@ -44,8 +41,7 @@ def test_bge_m3_chunking_vietnamese_text():
         assert "Nexora" in text
 
 
-@pytest.mark.integration
-def test_bge_m3_chunking_long_vietnamese_document():
+def test_tiktoken_chunking_long_vietnamese_document():
     # Construct a multi-paragraph document with ~300 tokens
     paragraphs = [
         f"Đoạn văn số {i}: Nexora cung cấp các tính năng hỗ trợ quản lý dự án, "
@@ -58,7 +54,7 @@ def test_bge_m3_chunking_long_vietnamese_document():
         file_name="long_doc.txt",
         mime_type="text/plain",
     )
-    tokenizer = BgeM3Tokenizer()
+    tokenizer = TiktokenTokenCounter()
 
     chunked = chunk_document(
         cleaned_doc=doc,

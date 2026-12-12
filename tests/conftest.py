@@ -1,5 +1,6 @@
 """Pytest root configuration and environment setup."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,15 @@ from scripts.local_env import load_local_env
 def pytest_configure(config) -> None:
     """Load .env file into os.environ if present, before running tests."""
     load_local_env(Path(__file__).parent.parent / ".env")
+
+
+def pytest_collection_modifyitems(items):
+    """A configured API key alone must never enable paid smoke calls."""
+    if os.environ.get("RUN_CLOUD_TESTS") != "1":
+        marker = pytest.mark.skip(reason="Live cloud tests require RUN_CLOUD_TESTS=1")
+        for item in items:
+            if item.get_closest_marker("cloud"):
+                item.add_marker(marker)
 
 
 @pytest.fixture(autouse=True)

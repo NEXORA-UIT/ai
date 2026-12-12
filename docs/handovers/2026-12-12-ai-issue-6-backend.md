@@ -47,3 +47,13 @@ Manifest UTF-8: `{"documents":[{"document_id":"<uuid>","path":"D:/kb-export/orig
 Nếu một tài liệu lỗi hoặc process dừng: marker pending giữ nguyên, không tự mở board và không tự gửi lại. Sửa cấu hình/file/provider rồi chạy lại toàn board cùng lệnh. File gốc và export không bị sửa/xóa. Phải sao lưu trước lần chạy trên dữ liệu nhóm. Backend vẫn cần triển khai lock/marker trong KB upload/retry/delete như mục5; AI không thể chặn mutation từ một Backend chưa tuân thủ contract.
 
 Bằng chứng Task4 dùng DB Prisma thật và Gemini giả lập, gồm CLI `--check` qua process riêng không có key. Gemini/Tika thật và nghiệm thu tích hợp Backend còn thuộc Task5; không coi Task4 là đã hoàn thành toàn issue #6.
+
+## Cập nhật Task5 — phía AI đã smoke cloud thật
+
+Đã gỡ implementation và dependency torch/sentence-transformers/tokenizers/Hugging Face/cross-encoder. Runtime, preview và evaluation dùng Gemini; cl100k_base và RRF không cần local model. Batch mặc định8 thống nhất giữa adapter/ingestion/preview. Cấu hình cũ AI_RERANK/HF cache/CPU wheel index được bỏ; AI_WARMUP_MODELS mặc định0. Compose chỉ chạy AI+Tika, yêu cầu DATABASE_URL của DB chung đã được Backend migrate, không tự tạo DB/schema thay thế.
+
+Smoke thật trên DB test PostgreSQL17.12/pgvector0.8.7 áp dụng17 migration Prisma: Gemini model cố định trả1024/L2; reindex hai tài liệu PDF/DOCX mẫu qua Tika3.3.3 và Gemini thật, tìm lại đúng nội dung đã biết. Hai test cloud PASS, không skip; mã nguồn/manifest che ID/hash/phiên bản và log được ghi ở `docs/evidence/2026-12-12-ai-issue-6/task5-results.md` cùng JSON environment. Các nguồn là file tổng hợp, không dùng tài liệu/DB nhóm.
+
+Phần Backend còn cần đối chiếu trước chạy dữ liệu thật: migration/export/backup đúng DB runtime, proxy giữ503, mutation KB giữ cùng dedicated connection cho lock → check marker → thay file/record → unlock. Evidence phía AI không chứng minh Backend đã triển khai contract đó. Tạo corpus Gemini đóng băng để benchmark WS5 và migration chat/lifecycle ở issue#7/#8 vẫn riêng; corpus BGE lịch sử không bị đổi nhãn hoặc sửa checksum.
+
+Các thay đổi chỉ commit local sau review; chưa push, tạo PR hoặc gửi tài liệu bàn giao lên GitHub.

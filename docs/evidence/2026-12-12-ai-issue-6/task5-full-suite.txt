@@ -1,0 +1,43 @@
+......................................................s................. [ 10%]
+........................ssssssssss...................................... [ 20%]
+........................................................................ [ 30%]
+....................s................................................... [ 41%]
+..........s............................................................. [ 51%]
+................................s....................................... [ 61%]
+.................................................................s...... [ 72%]
+...................................sssssssss............................ [ 82%]
+..........s.....................ss...s...s................s............. [ 92%]
+.......s..........s..............................                        [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repo>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\agent\test_groq_model.py:478: Opt in with NEXORA_RUN_MODEL_SMOKE=1 and Groq model/key environment
+SKIPPED [6] tests\agent\test_postgres_board_scope.py:103: TEST_BOARD_DATABASE_URL must name a disposable Board test database
+SKIPPED [2] tests\agent\test_postgres_board_scope.py:121: TEST_BOARD_DATABASE_URL must name a disposable Board test database
+SKIPPED [2] tests\agent\test_postgres_board_scope.py:132: TEST_BOARD_DATABASE_URL must name a disposable Board test database
+SKIPPED [1] tests\answering\test_provider.py:238: set RUN_DEEPSEEK_REAL_MODEL=1 to opt in to a paid API call
+SKIPPED [1] tests\embedding\test_gemini_cloud.py: Live cloud tests require RUN_CLOUD_TESTS=1
+SKIPPED [1] tests\evaluation\test_seed_corpus.py:228: TEST_DATABASE_URL is required for the seeder integration test
+SKIPPED [1] tests\ingestion\workflow\test_pipeline_smoke_db.py: Live cloud tests require RUN_CLOUD_TESTS=1
+SKIPPED [1] tests\persistence\test_storage_integration.py:125: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:174: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:222: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:317: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:365: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:427: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:486: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:524: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\persistence\test_storage_integration.py:553: TEST_DATABASE_URL environment variable is not configured.
+SKIPPED [1] tests\retrieval\test_dense_search.py:153: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_hybrid_search.py:228: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_ingestion_retrieval_e2e.py:74: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_metadata_filtering.py:156: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_reranking_e2e.py:45: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_rrf.py:200: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_search_documents_database.py:45: TEST_DATABASE_URL is required for pgvector integration tests
+SKIPPED [1] tests\retrieval\test_sparse_search.py:220: TEST_DATABASE_URL is required for pgvector integration tests
+665 passed, 32 skipped, 1 warning in 29.26s
