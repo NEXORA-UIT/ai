@@ -1,6 +1,5 @@
 """Validation rules and content sniffing for input documents."""
 
-import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +17,7 @@ SUPPORTED_MIME_TYPES = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".txt": "text/plain",
+    ".md": "text/markdown",
 }
 
 
@@ -97,16 +97,16 @@ def validate_file(
         mime_type = (
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         )
-    elif suffix == ".txt":
+    elif suffix in {".txt", ".md"}:
         # Scope is UTF-8 and ASCII plain text. Files containing binary NUL bytes
         # in the first 16 bytes are rejected to prevent binary files from being
         # processed as text (UTF-16 with NUL bytes is outside current scope).
         if b"\x00" in header:
             raise UnsupportedFileFormatError(
-                f"File '{path.name}' has .txt extension but contains binary NUL bytes."
+                f"File '{path.name}' has {suffix} extension "
+                "but contains binary NUL bytes."
             )
-        inferred = mimetypes.guess_type(path.name)[0]
-        mime_type = inferred or "text/plain"
+        mime_type = SUPPORTED_MIME_TYPES[suffix]
     else:
         mime_type = SUPPORTED_MIME_TYPES[suffix]
 

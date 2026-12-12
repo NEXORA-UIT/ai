@@ -112,7 +112,7 @@ def extract_clean_and_chunk(
 
     Args:
         file_path: Path to target file (.txt, .pdf, .docx).
-        token_counter: TokenCounter instance (defaults to BgeM3Tokenizer).
+        token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
         tika_endpoint: Optional override for Apache Tika endpoint.
@@ -157,8 +157,8 @@ def extract_clean_chunk_and_embed(
 
     Args:
         file_path: Path to target file (.txt, .pdf, .docx).
-        embedder: Optional Embedder instance (defaults to lazy BgeM3Embedder on CPU).
-        token_counter: TokenCounter instance (defaults to BgeM3Tokenizer).
+        embedder: Optional Embedder instance (defaults to GeminiEmbedder).
+        token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
         batch_size: Inference batch size for document embedding (default 2).
@@ -207,6 +207,7 @@ def embed_chunked_document(
         normalized=True,
         chunking_version=chunked.chunking_version,
         cleaning_version=cleaned.cleaning_version,
+        chunking_config=dict(chunked.config),
     )
 
 

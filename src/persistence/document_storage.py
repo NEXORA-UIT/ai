@@ -258,10 +258,7 @@ class DocumentStorage:
                             f"{existing_board}, cannot claim for board {board_str}."
                         )
 
-                    if (
-                        existing_status == DocumentStatus.PROCESSING
-                        and not reclaim
-                    ):
+                    if existing_status == DocumentStatus.PROCESSING and not reclaim:
                         raise DocumentProcessingConflictError(
                             f"Document {target_id_str} is currently in "
                             f"{DocumentStatus.PROCESSING} status. "
@@ -450,6 +447,16 @@ class DocumentStorage:
                         "chunking_version": embedded_doc.chunking_version,
                         "total_tokens": embedded_doc.total_tokens,
                         "total_chunks": embedded_doc.total_chunks,
+                        **{
+                            key: embedded_doc.chunking_config[key]
+                            for key in (
+                                "tokenizer_name",
+                                "tokenizer_revision",
+                                "chunk_size",
+                                "chunk_overlap",
+                            )
+                            if key in embedded_doc.chunking_config
+                        },
                         **(extra_metadata or {}),
                     }
 

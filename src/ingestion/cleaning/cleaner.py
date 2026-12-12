@@ -102,7 +102,8 @@ def clean_document(extraction: ExtractionResult) -> CleanedDocument:
         )
 
     # Multi-page PDF extraction with Form Feed page separators
-    if "\x0c" in raw_text:
+    has_page_metadata = extraction.mime_type not in {"text/plain", "text/markdown"}
+    if has_page_metadata and "\x0c" in raw_text:
         raw_pages = raw_text.split("\x0c")
         cleaned_page_texts: list[str] = []
 
@@ -142,7 +143,7 @@ def clean_document(extraction: ExtractionResult) -> CleanedDocument:
     cleaned_text = clean_text(raw_text)
 
     page_spans = None
-    if extraction.page_count == 1:
+    if has_page_metadata and extraction.page_count == 1:
         page_spans = [
             PageSpan(page_number=1, start_offset=0, end_offset=len(cleaned_text))
         ]

@@ -1,4 +1,4 @@
-"""Recursive text chunking engine with BGE-M3 tokenizer awareness."""
+"""Recursive character-span chunking with cl100k_base token budgets."""
 
 from typing import Any
 
@@ -8,7 +8,7 @@ from src.ingestion.chunking.config import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
 )
-from src.ingestion.chunking.tokenizer import BgeM3Tokenizer, TokenCounter
+from src.ingestion.chunking.tokenizer import TiktokenTokenCounter, TokenCounter
 from src.ingestion.exceptions import ChunkingError
 
 # Separator priority hierarchy
@@ -26,7 +26,7 @@ def chunk_document(
 
     Args:
         cleaned_doc: Validated CleanedDocument instance.
-        token_counter: TokenCounter implementation (defaults to BgeM3Tokenizer).
+        token_counter: TokenCounter implementation (defaults to TiktokenTokenCounter).
         chunk_size: Maximum token count per chunk (default 512).
         chunk_overlap: Target overlap token count between adjacent chunks (default 64).
         chunking_version: Version identifier for the chunking logic.
@@ -48,7 +48,7 @@ def chunk_document(
         )
 
     if token_counter is None:
-        token_counter = BgeM3Tokenizer()
+        token_counter = TiktokenTokenCounter()
 
     text = cleaned_doc.cleaned_text
     tokenizer_name = token_counter.name

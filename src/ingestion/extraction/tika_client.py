@@ -106,7 +106,7 @@ class TikaClient:
         file_name: str,
         mime_type: str = "application/octet-stream",
     ) -> ExtractionResult:
-        """Send document bytes to Apache Tika for extraction.
+        """Decode UTF-8 text locally or send binary documents to Apache Tika.
 
         Uses the recursive metadata endpoint `/rmeta/text` with explicit
         non-OCR strategy (`X-Tika-PDFOcrStrategy: no_ocr`). If `/rmeta/text`
@@ -126,6 +126,22 @@ class TikaClient:
             # Explicitly disable OCR in Tika PDFParser
             "X-Tika-PDFOcrStrategy": "no_ocr",
         }
+
+        if mime_type in {"text/plain", "text/markdown"}:
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise FileValidationError(
+                    "Text document must use UTF-8 encoding"
+                ) from exc
+            return ExtractionResult(
+                raw_text=text,
+                file_name=file_name,
+                mime_type=mime_type,
+                metadata={"Content-Type": mime_type, "extraction_method": "utf-8"},
+                page_count=None,
+                has_form_feeds=False,
+            )
 
         url = f"{self.endpoint}/rmeta/text"
 

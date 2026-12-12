@@ -215,3 +215,4 @@ class EmbeddedDocument:
     normalized: bool = True
     chunking_version: str = CHUNKING_VERSION
     cleaning_version: str = DEFAULT_CLEANING_VERSION
+    chunking_config: dict[str, Any] = field(default_factory=dict)

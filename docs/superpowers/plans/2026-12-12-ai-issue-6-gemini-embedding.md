@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. User selected sequential work in this session, independent review before each commit.
 
-**Status:** APPROVED trong chat2026-12-12; chỉ Task1 đang triển khai theo chỉ thị hiện tại. Chưa được push/PR.
+**Status:** APPROVED trong chat2026-12-12; Task1 đã commit3cba6aa, Task2 đã test/review và chuẩn bị commit. Chưa được push/PR. Task3–5 chưa bắt đầu.
 
 **Goal:** Chuyển ingestion/retrieval sang Gemini và lập chỉ mục lại tài liệu cũ từng board, giữ file gốc.
 
@@ -72,12 +72,12 @@ Không sửa repo Backend/Frontend trong PR AI #6.
 
 **Interfaces:** `TiktokenTokenCounter` giữ `name`, `revision`, `count_tokens(text, add_special_tokens=False)` và `encode_ids(...)` của TokenCounter. `chunk_document(...)` giữ signature, default512/64; fingerprint chunking version2.0.0.
 
-- [ ] Viết test fail với tiếng Việt, emoji, text giống special token, đoạn dài không khoảng trắng: mỗi chunk ≤512 token, `content == cleaned_text[start:end]`, offset hợp lệ, không ký tự thay thế phát sinh.
-- [ ] Thêm assertions overlap mục tiêu64 ở đoạn có đủ ngữ cảnh; page chỉ giữ nếu extractor có. TXT/MD không gọi Tika, PDF/DOCX vẫn dùng Tika.
-- [ ] Chạy `uv run pytest tests/ingestion/chunking tests/ingestion/extraction -q`, ghi failure mới.
-- [ ] Thêm tiktoken, thay tokenizer mặc định, cập nhật metadata/version và caller pipeline; giữ recursive character slices hiện có, điều chỉnh splitter nếu test token budget không đạt.
-- [ ] Chạy lại suite chunking + workflow; ghi bộ sample và kết quả. Không download BGE tokenizer trong các test mới.
-- [ ] Ruff/format, audit dependency nếu lockfile đổi, review rồi commit `feat(ingestion): use tiktoken with source-preserving chunks`.
+- [x] Viết test fail với tiếng Việt, emoji, text giống special token, đoạn dài không khoảng trắng: mỗi chunk ≤512 token, `content == cleaned_text[start:end]`, offset hợp lệ, không ký tự thay thế phát sinh.
+- [x] Thêm assertions overlap mục tiêu64 ở đoạn có đủ ngữ cảnh; page chỉ giữ nếu extractor có. TXT/MD không gọi Tika, PDF/DOCX vẫn dùng Tika.
+- [x] Chạy `uv run pytest tests/ingestion/chunking tests/ingestion/extraction -q`, ghi failure mới.
+- [x] Thêm tiktoken, thay tokenizer mặc định, cập nhật metadata/version và caller pipeline; giữ recursive character slices hiện có, điều chỉnh splitter nếu test token budget không đạt.
+- [x] Chạy lại suite chunking + workflow; ghi bộ sample và kết quả. Không download BGE tokenizer trong các test mới.
+- [x] Ruff/format, audit dependency nếu lockfile đổi, review rồi commit `feat(ingestion): use tiktoken with source-preserving chunks`.
 
 ## Task 3: Retrieval/SQL và trạng thái bảo trì thống nhất
 
