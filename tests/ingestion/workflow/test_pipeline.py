@@ -96,7 +96,7 @@ class TestPipeline:
         try:
             with (
                 patch("src.ingestion.pipeline.TikaClient") as tika,
-                patch("src.embedding.embedder.BgeM3Embedder") as factory,
+                patch("src.embedding.gemini.GeminiEmbedder") as factory,
             ):
                 tika.return_value.extract_file.return_value = extraction
                 model = factory.return_value

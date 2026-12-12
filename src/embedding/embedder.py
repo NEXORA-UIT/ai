@@ -56,6 +56,10 @@ class Embedder(Protocol):
         """Encode Chunk objects and pair them with their dense vector embeddings."""
         ...
 
+    def embed_query(self, text: str) -> list[float]:
+        """Encode a search question with the retrieval-query task profile."""
+        ...
+
 
 class BgeM3Embedder:
     """Dense embedding model using BAAI/bge-m3 via sentence-transformers.

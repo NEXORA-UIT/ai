@@ -27,7 +27,7 @@ _QUERY_VECTOR = [1.0] + [0.0] * (DEFAULT_DENSE_DIMENSION - 1)
 
 
 def _embedder():
-    embedder = MagicMock()
+    embedder = MagicMock(spec=["model_name", "revision", "dimension", "embed_texts"])
     embedder.model_name = DEFAULT_MODEL_ID
     embedder.revision = DEFAULT_MODEL_REVISION
     embedder.dimension = DEFAULT_DENSE_DIMENSION

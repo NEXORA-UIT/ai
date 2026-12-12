@@ -296,7 +296,7 @@ def test_search_by_text_embeds_once_and_delegates_vector(monkeypatch) -> None:
 def test_default_embedder_instance_is_reused(monkeypatch) -> None:
     from src.embedding.runtime import _cached_embedder
 
-    module = import_module("src.embedding.embedder")
+    module = import_module("src.embedding.gemini")
     get_default_embedder = _function("get_default_embedder")
     _cached_embedder.cache_clear()
     created: list[object] = []
@@ -306,7 +306,7 @@ def test_default_embedder_instance_is_reused(monkeypatch) -> None:
         created.append(embedder)
         return embedder
 
-    monkeypatch.setattr(module, "BgeM3Embedder", new_embedder)
+    monkeypatch.setattr(module, "GeminiEmbedder", new_embedder)
 
     try:
         first = get_default_embedder()

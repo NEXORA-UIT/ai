@@ -188,7 +188,7 @@ def test_inference_releases_model_lock_between_batches():
 
 
 def test_concurrent_first_call_shares_default_model(monkeypatch):
-    from src.embedding import embedder as module
+    from src.embedding import gemini as module
     from src.embedding.runtime import _cached_embedder, get_default_embedder
 
     started = Event()
@@ -203,7 +203,7 @@ def test_concurrent_first_call_shares_default_model(monkeypatch):
         return object()
 
     factory = MagicMock(side_effect=new_model)
-    monkeypatch.setattr(module, "BgeM3Embedder", factory)
+    monkeypatch.setattr(module, "GeminiEmbedder", factory)
     _cached_embedder.cache_clear()
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:

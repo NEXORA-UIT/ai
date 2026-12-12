@@ -1,0 +1,26 @@
+AI issue #6 — Task1 only
+Base:4fe136d; branch:feat/ws2-gemini-embedding
+Environment:Windows,Python3.12,google-genai2.34.0,uv0.12.17
+
+uv run ruff check .
+exit0:All checks passed!
+
+uv run ruff format --check <12 changed Python files>
+exit0:12 files already formatted
+
+uv lock --check
+exit0:Resolved80 packages
+
+uv run pytest
+exit0:647 passed,37 skipped in38.17s
+
+git diff --check
+exit0
+
+uvx pip-audit --path .venv/Lib/site-packages --format json --output <audit.json>
+exit1:30 known vulnerabilities in1 package:filelock4.2.4,unchanged from base.
+
+Independent review:1 P2 timeout finding; local HTTP slow-response regression RED -> GREEN.
+SDK tests use real SDK with MockTransport or HTTP localhost; no live Gemini cloud call.
+No live DB/Tika tests for this part; opt-in tests skipped as baseline.
+No push or PR authorized/performed.

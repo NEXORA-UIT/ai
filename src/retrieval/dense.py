@@ -31,6 +31,7 @@ from src.validation import (
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
 
+
 def _validate_query_vector(query_vector: Sequence[float]) -> list[float]:
     """Normalize a query vector to floats and reject invalid dense vectors."""
     try:
@@ -82,9 +83,7 @@ def search_by_vector(
         DEFAULT_EMBEDDING_FINGERPRINT if fingerprint is None else fingerprint
     )
     if selected_fingerprint.dimension != len(vector_values):
-        raise ValueError(
-            "fingerprint dimension must match the query vector dimension"
-        )
+        raise ValueError("fingerprint dimension must match the query vector dimension")
     return read_dense_chunks(
         board_uuid, selected_fingerprint, vector_values, top_k=top_k, storage=storage
     )
@@ -120,7 +119,13 @@ def embed_query(
         dimension=embedder.dimension,
         normalized=DEFAULT_NORMALIZE_EMBEDDINGS,
     )
-    vectors = embedder.embed_texts([question])
+    query_method = getattr(embedder, "embed_query", None)
+    # Legacy injected embedders remain supported while callers migrate in Task 3.
+    vectors = (
+        [query_method(question)]
+        if callable(query_method)
+        else embedder.embed_texts([question])
+    )
     if len(vectors) != 1:
         raise ValueError("embedder must return exactly one vector for one question")
 
