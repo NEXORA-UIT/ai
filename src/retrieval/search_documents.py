@@ -7,8 +7,8 @@ import sys as _sys
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.persistence.postgres import ConnectionProvider
-from src.reranking.cross_encoder import Reranker
 from src.retrieval.config import (
     DEFAULT_CANDIDATE_K,
     DEFAULT_SEARCH_TOP_K,
@@ -21,6 +21,7 @@ from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
+    from src.reranking.cross_encoder import Reranker
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -52,6 +53,7 @@ def _validate_inputs(
     return board_uuid
 
 
+@board_kb_operation
 def retrieve_reranked_chunks(
     question: str,
     board_id: str | UUID,
@@ -86,6 +88,7 @@ def retrieve_reranked_chunks(
     return result.reranked
 
 
+@board_kb_operation
 def search_documents(
     question: str,
     board_id: str | UUID,

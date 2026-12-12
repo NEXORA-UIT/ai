@@ -22,3 +22,11 @@ AI giữ BACKEND_INTERNAL_URL/INTERNAL_SERVICE_KEY theo PR #5; EXPRESS_BASE_URL 
 ## Bằng chứng nghiệm thu chung
 
 DB test đã migrate bằng Prisma; board mẫu có ≥2 file gốc; kiểm tra reindex đang chạy → query503 → hoàn tất query đúng → board khác/card APIs vẫn dùng được; IDs và storage_key trước/sau không đổi. Ghi rõ mock so với cloud/DB/Tika thật và các phần còn blocked.
+
+## Cập nhật Task3
+
+AI đã có guard shared/exclusive, full fingerprint SQL, lỗi503 và seam marker; chưa có lệnh reindex (Task4). DB gate còn blocked: Docker Engine500, PR14 chưa merge. Test mới nhận PRISMA_TEST_DATABASE_URL trỏ DB disposable đã migrate từ Backend, không dùng bootstrap AI.
+
+Backend phải giữ cùng một dedicated DB connection trong toàn bộ session advisory lock → kiểm tra marker → thao tác → unlock. Không lấy lock và unlock bằng hai Prisma pooled query độc lập: có thể dùng hai connection khác nhau và để lock bị giữ lại. Nếu dùng transaction-scoped locks thì phải thiết kế thời gian transaction riêng, không giữ transaction mở trong lúc chờ cloud; cần hai bên xác nhận trước tích hợp.
+
+Giá trị fingerprint hiện tại: model gemini-embedding-001; model_revision gemini-embedding-001:retrieval-v1; provider google; task_profile document:RETRIEVAL_DOCUMENT/query:RETRIEVAL_QUERY; dimension1024; normalizedtrue; cl100k_base; tokenizer_revision0.14.0; chunk_size512; chunk_overlap64; chunking_version2.0.0. Marker namespace index_migration có state complete mới được mở lại. Đây là contract implementation cần đối chiếu, không phải Backend đã triển khai.

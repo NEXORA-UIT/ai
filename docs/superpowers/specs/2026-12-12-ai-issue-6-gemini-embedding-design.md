@@ -1,6 +1,6 @@
 # AI #6 — Gemini embedding và lập chỉ mục lại theo board
 
-Trạng thái: **APPROVED trong chat ngày 2026-12-12; đang triển khai Task1**.
+Trạng thái: **APPROVED trong chat ngày 2026-12-12; Task1–2 đã commit, code Task3 đã test/review nhưng DB integration còn BLOCKED**.
 
 Issue: https://github.com/NEXORA-UIT/ai/issues/6
 

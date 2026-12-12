@@ -8,6 +8,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.persistence.postgres import ConnectionProvider
 from src.retrieval.config import DEFAULT_CANDIDATE_K, MAX_CANDIDATE_K
 from src.retrieval.dense import embed_query, get_default_embedder, search_by_vector
@@ -44,6 +45,7 @@ class CandidateSearch:
     bm25_corpus_size: int | None = None
 
 
+@board_kb_operation
 def search_candidates(
     question: str,
     board_id: str | UUID,

@@ -1,16 +1,15 @@
 """Shared fusion and reranking stages for search and evaluation."""
 
-import logging
-from time import perf_counter
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from src.reranking.config import get_rerank_candidate_limit
-from src.reranking.cross_encoder import Reranker
-from src.reranking.select import rerank_chunks
 from src.retrieval.fusion import fuse_rrf
 from src.retrieval.schemas import FusedChunk, HybridCandidates, RerankedChunk
 
-logger = logging.getLogger("uvicorn.error")
+if TYPE_CHECKING:
+    from src.reranking.cross_encoder import Reranker
 
 
 def fuse_candidates(
@@ -28,23 +27,19 @@ def rerank_fused_candidates(
     top_k: int,
     reranker: Reranker | None = None,
 ) -> list[RerankedChunk]:
-    """Apply the shared reranking budget and verify the selected evidence scope."""
-    shortlist = fused[:get_rerank_candidate_limit(top_k=top_k)]
-    rerank_started = perf_counter()
-    reranked = rerank_chunks(
-        question,
-        shortlist,
-        top_k=top_k,
-        reranker=reranker,
-    )
-    logger.info(
-        "RAG retrieval rerank_ms=%.0f "
-        "candidates=%d reranked=%d results=%d",
-        (perf_counter() - rerank_started) * 1000,
-        len(fused),
-        len(shortlist),
-        len(reranked),
-    )
-    if any(hit.source.board_id != str(board_id) for hit in reranked):
+    """Compatibility name: select RRF top-k; ignore deprecated reranker input."""
+    if any(hit.source.board_id != str(board_id) for hit in fused):
         raise ValueError("retrieval returned a chunk outside the requested Board scope")
-    return reranked
+    ordered = sorted(
+        fused,
+        key=lambda hit: (
+            -hit.rrf_score,
+            hit.source.document_id,
+            hit.source.chunk_index,
+            hit.source.chunk_id,
+        ),
+    )
+    return [
+        RerankedChunk(hit.source, hit.rrf_score, hit.rrf_score)
+        for hit in ordered[:top_k]
+    ]

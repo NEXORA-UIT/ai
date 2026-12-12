@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. User selected sequential work in this session, independent review before each commit.
 
-**Status:** APPROVED trong chat2026-12-12; Task1 đã commit3cba6aa, Task2 đã test/review và chuẩn bị commit. Chưa được push/PR. Task3–5 chưa bắt đầu.
+**Status:** APPROVED trong chat2026-12-12. Task1 commit3cba6aa, Task2 commitfd069c5. Task3 code đã unit-test/review, DB integration5ca còn BLOCKED nên chưa complete. Task4–5 chưa bắt đầu; chưa được push/PR.
 
 **Goal:** Chuyển ingestion/retrieval sang Gemini và lập chỉ mục lại tài liệu cũ từng board, giữ file gốc.
 
@@ -90,14 +90,14 @@ Không sửa repo Backend/Frontend trong PR AI #6.
 - `EmbeddingFingerprint` mang đầy đủ các giá trị trong spec; query lấy contract từ adapter + tokenizer config hiện tại.
 - `retrieve_hybrid`/`search_documents` giữ giới hạn top-k và projection; bỏ cross-encoder, score compatibility alias theo spec.
 
-- [ ] Viết test fail: Gemini query không đọc BGE cùng1024; dense/BM25 cùng lọc READY/deleted/board/fingerprint; SQL status cast enum đúng.
-- [ ] Viết test fail PostgreSQL hai connection: shared vs exclusive cùng board không cùng vào, board khác vẫn được; marker pending từ process trước chặn read; missing compatible index không thành câu trả lời rỗng.
-- [ ] Viết test API: `/search`, `/answer`, `/agent/chat` trả503 KB_REINDEXING trước cloud/LLM khi guard báo bảo trì; `/documents` upload bị chặn trước stage/record mutation. Domain error không bị generic catch hoặc runner nuốt.
-- [ ] Chạy tests mới để xác nhận fail; DB thiếu service phải ghi blocked, không thay bằng mock rồi gọi đó là DB PASS.
-- [ ] Triển khai SQL/fingerprint, guard và API mapper; wrapper public retrieval/ingestion dùng guard, reindex sau này dùng context đã sở hữu. Bọc toàn bộ retrieval cần thiết trong shared scope, không chỉ bước HTTP đầu tiên.
-- [ ] Thay rerank bằng RRF stable top-k; cập nhật answering, agent retriever và evaluation adapter để không gọi CrossEncoder. Giữ response field cũ, mô tả alias trong docs/API schema.
+- [x] Viết test unit fail cho full fingerprint/filter/enum và chọn RRF;5test SQL/lock thật cũng đã viết nhưng đang SKIPPED, chưa xác nhận RED/GREEN trên DB.
+- [ ] Chạy test PostgreSQL hai connection và Prisma schema thật; Docker Engine500, chưa có PRISMA_TEST_DATABASE_URL. Không coi code/test đã viết là bước này hoàn thành.
+- [x] Viết test API: `/search`, `/answer`, `/agent/chat` trả503 KB_REINDEXING trước cloud/LLM khi guard báo bảo trì; `/documents` upload bị chặn trước stage/record mutation. Domain error không bị generic catch hoặc runner nuốt.
+- [x] Tests unit mới đã quan sát RED13; regression cleanup từ review đã quan sát RED6 rồi GREEN. DB ghi BLOCKED riêng.
+- [x] Triển khai SQL/fingerprint, guard và API mapper; wrapper public retrieval/ingestion dùng guard, reindex sau này dùng context đã sở hữu. Bọc toàn bộ retrieval cần thiết trong shared scope, không chỉ bước HTTP đầu tiên.
+- [x] Thay rerank bằng RRF stable top-k; cập nhật answering, agent retriever và evaluation adapter để không gọi CrossEncoder. Giữ response field cũ, mô tả alias trong docs/API schema.
 - [ ] Chạy `uv run pytest tests/retrieval tests/persistence tests/api tests/agent tests/answering -q`; DB tests dùng schema Prisma test thật. Xác minh hai board, soft delete, guard và giữ response shape.
-- [ ] Ruff/format, review rồi commit `feat(retrieval): enforce Gemini index compatibility and board maintenance`.
+- [x] Ruff/format, review và lưu tiến độ bằng commit local `feat(retrieval): enforce Gemini index compatibility and board maintenance`; không đồng nghĩa Task3 đã nghiệm thu DB. Evidence task3-results.md ghi685pass42skip, gồm5DB-blocked.
 
 ## Task 4: Lệnh lập chỉ mục lại từ file gốc
 

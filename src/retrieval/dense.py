@@ -14,6 +14,7 @@ from src.embedding.config import (
     DEFAULT_NORMALIZE_EMBEDDINGS,
 )
 from src.embedding.runtime import get_default_embedder as get_default_embedder
+from src.persistence.board_index import board_kb_operation
 from src.persistence.chunk_reader import read_dense_chunks
 from src.persistence.postgres import ConnectionProvider
 from src.retrieval.config import DEFAULT_SEARCH_TOP_K
@@ -64,6 +65,7 @@ def _validate_board_and_limit(board_id: str | UUID, top_k: int) -> UUID:
     return board_uuid
 
 
+@board_kb_operation
 def search_by_vector(
     query_vector: Sequence[float],
     board_id: str | UUID,
@@ -89,6 +91,7 @@ def search_by_vector(
     )
 
 
+@board_kb_operation
 def search_by_text(
     question: str,
     board_id: str | UUID,
@@ -97,7 +100,7 @@ def search_by_text(
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
 ) -> list[RetrievedChunk]:
-    """Embed a question with BGE-M3 and return scoped dense matches."""
+    """Embed a query with Gemini and return compatible scoped dense matches."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError(QUESTION_TEXT_REQUIRED)
 

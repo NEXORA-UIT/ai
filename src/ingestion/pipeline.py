@@ -27,6 +27,7 @@ from src.ingestion.extraction.tika_client import (
     DEFAULT_TIMEOUT_SECONDS,
     TikaClient,
 )
+from src.persistence.board_index import board_kb_operation
 from src.persistence.document_storage import DocumentStorage, sanitize_error_message
 
 if TYPE_CHECKING:
@@ -211,6 +212,7 @@ def embed_chunked_document(
     )
 
 
+@board_kb_operation
 def ingest_file_to_storage(
     file_path: Path | str | ValidatedFile,
     board_id: str | uuid.UUID,

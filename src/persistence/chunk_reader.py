@@ -1,5 +1,6 @@
 """Read eligible source chunks for dense and lexical retrieval."""
 
+import json
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -20,7 +21,9 @@ _ELIGIBLE_CHUNKS = """
     FROM document_chunks AS dc
     JOIN documents AS d ON d.id = dc.document_id
     WHERE d.board_id = %(board_id)s
-      AND d.status = %(ready_status)s
+      AND d.status = %(ready_status)s::"DocumentStatus"
+      AND d.deleted_at IS NULL
+      AND d.metadata @> %(index_fingerprint)s::jsonb
       AND d.metadata -> 'model_id' = to_jsonb(%(model_id)s::text)
       AND d.metadata -> 'model_revision' = to_jsonb(%(model_revision)s::text)
       AND d.metadata -> 'dimension' = to_jsonb(%(dimension)s::integer)
@@ -62,6 +65,7 @@ def _fetch(
                     "model_revision": fingerprint.model_revision,
                     "dimension": fingerprint.dimension,
                     "normalized": fingerprint.normalized,
+                    "index_fingerprint": json.dumps(fingerprint.as_metadata()),
                     **params,
                 },
             )

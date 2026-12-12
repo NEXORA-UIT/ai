@@ -7,6 +7,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.retrieval.hybrid import search_candidates
 from src.retrieval.ranking import fuse_candidates, rerank_fused_candidates
 from src.retrieval.schemas import FusedChunk, RerankedChunk
@@ -25,6 +26,7 @@ class HybridSearchResult:
     bm25_corpus_size: int | None
 
 
+@board_kb_operation
 def retrieve_hybrid(
     question: str,
     board_id: str | UUID,

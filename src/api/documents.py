@@ -17,6 +17,7 @@ from src.api.config import (
     UPLOAD_DIRECTORY_ENV,
     UPLOAD_FILE_TOO_LARGE_DETAIL,
 )
+from src.api.maintenance import raise_index_http_error
 from src.api.schemas import DocumentUploadResponse
 from src.api.security import require_service_key
 from src.documents.status import DocumentStatus
@@ -33,6 +34,7 @@ from src.ingestion.extraction.file_validator import (
 )
 from src.ingestion.pipeline import ingest_file_to_storage
 from src.ingestion.upload import stage_upload
+from src.persistence.board_index import BoardIndexError, board_kb_session
 from src.persistence.errors import (
     DatabaseConnectionError,
     DocumentProcessingConflictError,
@@ -137,6 +139,16 @@ def upload_document(
     board_id: uuid.UUID = _BOARD_ID_FIELD,
     uploaded_by: uuid.UUID = _UPLOADED_BY_FIELD,
 ) -> DocumentUploadResponse:
+    try:
+        with board_kb_session(board_id):
+            return _upload_document(file, board_id, uploaded_by)
+    except BoardIndexError as exc:
+        raise_index_http_error(exc)
+    except DatabaseConnectionError as exc:
+        _raise_ingestion_http_error(exc)
+
+
+def _upload_document(file, board_id, uploaded_by) -> DocumentUploadResponse:
     """Persist the upload and run the existing ingestion pipeline synchronously."""
     document_id = uuid.uuid4()
     try:

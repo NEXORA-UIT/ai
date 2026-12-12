@@ -54,6 +54,7 @@ Reviewer `review_ai6_task1`, đọc diff chưa commit so với base4fe136d và a
 
 ## Files bằng chứng đi kèm
 
+- `task3-results.md`: code Task3 đã unit-test/review; DB integration còn BLOCKED, không coi là hoàn tất phần3.
 - `task2-results.md`: kết quả phần2 tiktoken/UTF-8; các kết quả Task1 ở trên giữ lịch sử tại commit gốc.
 - `task1-audit.json`: báo cáo audit thực tế.
 - `task1-final-results.txt`: tóm tắt gate cuối từ output thực tế, gồm lệnh và kết quả.

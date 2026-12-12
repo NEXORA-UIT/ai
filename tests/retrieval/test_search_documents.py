@@ -70,13 +70,10 @@ def test_facade_forwards_shared_scope_and_candidate_pool_to_each_stage(
     module = import_module("src.retrieval.workflow")
     candidates = HybridCandidates(dense=[_retrieved()], sparse=[])
     fused = [FusedChunk(source=_source(), rrf_score=0.03, channels=("dense",))]
-    reranked = [_reranked()]
     hybrid = MagicMock(return_value=_candidate_search(candidates))
     fuse = MagicMock(return_value=fused)
-    rerank = MagicMock(return_value=reranked)
     monkeypatch.setattr(module, "search_candidates", hybrid)
     monkeypatch.setattr(import_module("src.retrieval.ranking"), "fuse_rrf", fuse)
-    monkeypatch.setattr(import_module("src.retrieval.ranking"), "rerank_chunks", rerank)
     embedder = object()
     storage = object()
     reranker = object()
@@ -99,9 +96,6 @@ def test_facade_forwards_shared_scope_and_candidate_pool_to_each_stage(
         storage=storage,
     )
     fuse.assert_called_once_with(candidates, top_k=8)
-    rerank.assert_called_once_with(
-        "  How does this policy work?  ", fused, top_k=3, reranker=reranker
-    )
     assert result.question == "  How does this policy work?  "
     assert result.board_id == _BOARD_A
     assert result.chunks == (
@@ -114,7 +108,7 @@ def test_facade_forwards_shared_scope_and_candidate_pool_to_each_stage(
             page_number=4,
             start_offset=100,
             end_offset=128,
-            rerank_score=0.92,
+            rerank_score=0.03,
             rrf_score=0.03,
         ),
     )
@@ -164,13 +158,10 @@ def test_facade_rejects_final_results_outside_board_scope(
         lambda *_args, **_kwargs: _candidate_search(HybridCandidates([], [])),
     )
     monkeypatch.setattr(
-        import_module("src.retrieval.ranking"), "fuse_rrf", lambda *_args, **_kwargs: []
-    )
-    monkeypatch.setattr(
         import_module("src.retrieval.ranking"),
-        "rerank_chunks",
+        "fuse_rrf",
         lambda *_args, **_kwargs: [
-            RerankedChunk(source=cross_board_source, rerank_score=0.5, rrf_score=0.01)
+            FusedChunk(source=cross_board_source, rrf_score=0.01, channels=("dense",))
         ],
     )
 
@@ -230,7 +221,8 @@ def test_facade_deduplicates_dense_and_sparse_matches(
 
     assert len(result.chunks) == 1
     assert result.chunks[0].chunk_id == "chunk-a"
-    assert reranker.passages == ["The approved policy source."]
+    assert reranker.passages == []
+    assert result.chunks[0].rerank_score == pytest.approx(2 / 61)
 
 
 @pytest.mark.parametrize(
@@ -273,20 +265,20 @@ def test_candidate_limit_is_forwarded_to_rrf_before_final_top_k(
     rerank = MagicMock(return_value=[])
     monkeypatch.setattr(module, "search_candidates", hybrid)
     monkeypatch.setattr(import_module("src.retrieval.ranking"), "fuse_rrf", fuse)
-    monkeypatch.setattr(import_module("src.retrieval.ranking"), "rerank_chunks", rerank)
+    monkeypatch.setattr(module, "rerank_fused_candidates", rerank)
 
     search_documents("question", _BOARD_A, top_k=2, candidate_k=20)
 
     assert hybrid.call_args.kwargs["candidate_k"] == 20
     fuse.assert_called_once_with(candidates, top_k=20)
-    rerank.assert_called_once_with("question", [], top_k=2, reranker=None)
+    rerank.assert_called_once_with(
+        "question", UUID(_BOARD_A), [], top_k=2, reranker=None
+    )
 
 
-@pytest.mark.parametrize(
-    "configured_limit, expected_count", [(None, 5), ("20", 20), ("1", 5)]
-)
-def test_rerank_budget_keeps_the_hybrid_pool_and_full_source(
-    monkeypatch: pytest.MonkeyPatch, configured_limit, expected_count
+@pytest.mark.parametrize("configured_limit", [None, "20", "1"])
+def test_legacy_rerank_setting_cannot_change_rrf_top_k_or_load_model(
+    monkeypatch: pytest.MonkeyPatch, configured_limit
 ) -> None:
     module = import_module("src.retrieval.workflow")
     if configured_limit is None:
@@ -304,6 +296,6 @@ def test_rerank_budget_keeps_the_hybrid_pool_and_full_source(
     result = search_documents("question", _BOARD_A, reranker=reranker)
 
     assert hybrid.call_args.kwargs["candidate_k"] == 20
-    assert len(reranker.score_pairs.call_args.args[1]) == expected_count
+    reranker.score_pairs.assert_not_called()
     assert len(result.chunks) == 5
     assert result.chunks[0].content == candidates.dense[0].content
