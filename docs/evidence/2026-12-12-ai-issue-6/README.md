@@ -54,6 +54,7 @@ Reviewer `review_ai6_task1`, đọc diff chưa commit so với base4fe136d và a
 
 ## Files bằng chứng đi kèm
 
+- `task4-results.md`: lệnh reindex từng board, nguồn gốc/marker/CLI và DB thật; phân biệt vector giả lập với smoke cloud Task5.
 - `native-pg17-results.md`: cập nhật mới nhất,5testDB thật PASS, fullsuite690/37, gateDB Task3 đã được giải tỏa.
 - `task3-results.md`: lịch sử code/review Task3 tại53dd9e3 và lý do DB từng bị chặn.
 - `task2-results.md`: kết quả phần2 tiktoken/UTF-8; các kết quả Task1 ở trên giữ lịch sử tại commit gốc.

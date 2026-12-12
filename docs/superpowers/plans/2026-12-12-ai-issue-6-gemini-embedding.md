@@ -105,14 +105,14 @@ Không sửa repo Backend/Frontend trong PR AI #6.
 
 **Interfaces:** `reindex_board(board_id: UUID, sources_manifest: Path, *, check_only: bool = False) -> ReindexSummary`; summary chứa board_id, document_count, succeeded và failed_document_id nếu có. CLI exit0 thành công/no-op/check; khác0 cho preflight/lock/provider/processing failure. Không in credential/source content.
 
-- [ ] Viết test fail `--check`: không ghi và không gọi Gemini; manifest thiếu/thừa/chéo board hoặc checksum sai bị từ chối trước claim/replace. Empty board no-op.
-- [ ] Viết test fail hai tài liệu: giữ IDs/uploader/file_name/storage_key/checksum, thay chunks nguyên tử và fingerprint; không xóa file; rerun không nhân documents hoặc trùng chunk_index.
-- [ ] Viết test fail khi tài liệu thứ2 lỗi: marker pending còn bền vững, read bị chặn sau release lock/restart; chạy lại thành công mới complete toàn run. In failure và exit khác0.
-- [ ] Chạy tests để xác nhận fail rồi triển khai preflight → exclusive scope → model smoke → marker pending → tuần tự ingest → verify tất cả → complete theo spec.
-- [ ] Bổ sung `source_metadata` override vào pipeline cho reindex (hoặc hàm nội bộ tương đương): nguồn bytes vẫn được validate/checksum, storage_key lấy record gốc, không ghi đường dẫn export. Merge metadata không làm mất index_migration.
-- [ ] Đưa module CLI qua `scripts.local_env` theo pattern repo; không tạo service background hoặc tự gọi lệnh ở startup.
-- [ ] Chạy unit và DB integration trên schema Prisma test. Lấy bằng chứng before/during/after, so sánh board khác không đổi, không chạy vào dữ liệu nhóm ở bước test.
-- [ ] Ruff/format, review rồi commit `feat(maintenance): reindex a board from preserved source files`.
+- [x] Viết test fail `--check`: không ghi và không gọi Gemini; manifest thiếu/thừa/chéo board hoặc checksum sai bị từ chối trước claim/replace. Empty board no-op.
+- [x] Viết test fail hai tài liệu: giữ IDs/uploader/file_name/storage_key/checksum, thay chunks nguyên tử và fingerprint; không xóa file; rerun không nhân documents hoặc trùng chunk_index.
+- [x] Viết test fail khi tài liệu thứ2 lỗi: marker pending còn bền vững, read bị chặn sau release lock/restart; chạy lại thành công mới complete toàn run. In failure và exit khác0.
+- [x] Chạy tests để xác nhận fail rồi triển khai preflight → exclusive scope → model smoke → marker pending → tuần tự ingest → verify tất cả → complete theo spec.
+- [x] Bổ sung `source_metadata` override vào pipeline cho reindex (hoặc hàm nội bộ tương đương): nguồn bytes vẫn được validate/checksum, storage_key lấy record gốc, không ghi đường dẫn export. Merge metadata không làm mất index_migration.
+- [x] Đưa module CLI qua `scripts.local_env` theo pattern repo; không tạo service background hoặc tự gọi lệnh ở startup.
+- [x] Chạy unit và DB integration trên schema Prisma test. Lấy bằng chứng before/during/after, so sánh board khác không đổi, không chạy vào dữ liệu nhóm ở bước test.
+- [x] Ruff/format, review rồi commit `feat(maintenance): reindex a board from preserved source files`.
 
 ## Task 5: Gỡ model local, smoke thật và hồ sơ bàn giao
 

@@ -514,6 +514,7 @@ class DocumentStorage:
                             file_size = %(file_size)s,
                             checksum = %(checksum)s,
                             metadata = %(metadata)s::jsonb,
+                            chunk_count = %(chunk_count)s,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = %(id)s;
                         """,
@@ -526,6 +527,7 @@ class DocumentStorage:
                             "file_size": file_validation.file_size_bytes,
                             "checksum": file_validation.sha256,
                             "metadata": json.dumps(merged_metadata),
+                            "chunk_count": embedded_doc.total_chunks,
                         },
                     )
         except psycopg.Error as exc:
