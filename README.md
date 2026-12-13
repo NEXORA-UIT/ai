@@ -17,7 +17,9 @@ src/embedding/                    BGE-M3 embeddings for documents and queries
 src/retrieval/                    Board-scoped dense/BM25, fusion and reranking flow
 src/reranking/                    Cross-encoder model and shortlist selection
 src/answering/                    Grounding, system prompt and citations
-src/providers/deepseek/           DeepSeek HTTP transport and answer client
+src/providers/gemini/             Default Gemini LLM adapter
+src/providers/llm/                Request budget and service bridges
+src/providers/deepseek/           Legacy DeepSeek adapter (not a fallback)
 src/persistence/                  PostgreSQL connections, probes, reads and writes
 scripts/db/                       Connectivity check and confirmed dev schema bootstrap
 scripts/ingestion/                Ingest, inspect, preview and launch local Tika
@@ -33,7 +35,7 @@ docs/refactor/                  repository organization plans
 
 ## Run the Swagger demo
 
-Set `AI_SERVICE_API_KEY` and `DEEPSEEK_API_KEY` in `.env`, then run:
+Set `AI_SERVICE_API_KEY` and `GEMINI_API_KEY` in `.env`, then run:
 
 ```powershell
 docker compose up -d --build --wait --wait-timeout 900
@@ -70,7 +72,7 @@ with an empty Hugging Face cache.
 uv run --locked ruff check .
 $env:HF_HUB_OFFLINE = "1"
 $env:TRANSFORMERS_OFFLINE = "1"
-uv run --locked pytest -q -m "not integration and not real_model and not database"
+uv run --locked pytest -q -m "not integration and not real_model and not database and not cloud"
 ```
 
 Run tests marked `integration`, `real_model`, or `database` separately. The
@@ -112,3 +114,24 @@ Each returned chunk includes document/chunk IDs, source locations, and RRF/reran
 ## Service boundary
 
 The [RAG architecture](docs/architecture/rag-architecture.md) records the responsibilities of each service. The Swagger routes are an internal demo boundary: Express must authenticate callers and authorize Board access before passing a Board ID to AI. Production storage and database migrations remain owned by the backend.
+
+## Default RAG and Board Agent model
+
+The default LLM is `gemini-4-hydrogen` with medium thinking. Set server-side
+`GEMINI_API_KEY`; leave `GEMINI_CHAT_MODEL=gemini-4-hydrogen`. A different model
+is a configuration error. Groq/DeepSeek adapters remain for explicit legacy
+injection/tests and are not fallback providers.
+
+Each question has 30 seconds of cumulative active LLM time. Retrieval/tool time
+is separate; the Agent retains its existing 5 model calls, 3 tool calls,
+1 correction and 40-second outer limit. Gemini HTTP errors, including 429/5xx,
+stop the request; SDK retries and automatic tool execution/continuation are off.
+Missing configuration returns 503 when LLM evidence is needed. RAG provider
+failure returns 502; Agent keeps its model_error/model_timeout/model_incomplete
+response envelope with safe unavailable text. Missing evidence remains a refusal.
+
+See the [live smoke guide](docs/guides/testing.md#gemini-llm-smoke)
+and [integration handover](docs/handovers/2026-12-13-ai-issue-7-gemini-only.md).
+Live smoke is explicit opt-in, uses synthetic evidence and may incur API costs.
+Offline passing tests do not establish live model availability; inspect the
+[issue #7 evidence](docs/evidence/2026-12-13-ai-issue-7/README.md) for actual outcomes.

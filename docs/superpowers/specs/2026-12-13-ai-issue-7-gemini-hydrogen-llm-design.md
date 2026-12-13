@@ -33,7 +33,7 @@ Thay đổi chỉ áp dụng LLM chat/Agent của #7; không thay policy embeddi
 - Task2 commit `4e472c6`: Gemini adapter và SDK2.34.0; 29 adapter tests, full691pass37skip tại thời điểm đó.
 - Điều chỉnh A hoàn thành tại `f746255`: bỏ cursor/fallback, session chỉ nhận Gemini, thay tests policy cũ và ghi evidence riêng.
 - Task3 cũ (Groq/DeepSeek fallback adapters) **CANCELLED** theo chỉ thị mới; không triển khai.
-- Task4: default RAG/Agent đã nối Gemini, được xác minh offline; xem task4-results.md. Task5 (smoke Google thật/môi trường/bàn giao) còn pending; chưa khẳng định live model access hoặc deployment readiness.
+- Task4: default RAG/Agent đã nối Gemini, được xác minh offline; xem task4-results.md. Task5 đã thử Google thật nhưng chưa nghiệm thu: RAG timeout30s, Agent503; tests/config/docs chuẩn bị xong, live happy path BLOCKED. Chưa khẳng định model access hoặc deployment readiness.
 - Worktree `C:/Users/ADMIN/.codex/worktrees/nexora-ai7/ai`, branch `feat/ws2-gemini-llm`. Giữ các worktree khác và nhánh #6/PR13 nguyên trạng. Không nhập code #6 chưa merge; không gỡ model local ngoài phạm vi #7.
 
 ## 4. Thiết kế

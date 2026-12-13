@@ -6,8 +6,8 @@ schema tự chuẩn bị database demo trước khi API khởi động.
 ## 1. Chuẩn bị
 
 - Mở Docker Desktop ở chế độ Linux containers.
-- Trong `.env`, đặt `AI_SERVICE_API_KEY` và `DEEPSEEK_API_KEY`. Swagger dùng
-  service key. FastAPI dùng DeepSeek key để gọi API thật.
+- Trong `.env`, đặt `AI_SERVICE_API_KEY` và `GEMINI_API_KEY`. Swagger dùng
+  service key. FastAPI dùng Gemini key để gọi API thật.
 - Compose dùng database `nexora_ai_demo` và Tika trong mạng Docker.
   `DATABASE_URL` và `TIKA_SERVER_ENDPOINT` trong `.env` dành cho chế độ chạy local.
 - Nếu cổng 8000 hoặc 9998 đang bận, đặt `NEXORA_AI_PORT` hoặc `AI_TIKA_PORT` trong
@@ -73,7 +73,7 @@ Kết quả chứa các chunk liên quan, tên tài liệu, vị trí trang/offs
 
 ## 6. Tùy chọn — Sinh câu trả lời có dẫn nguồn
 
-Đặt `DEEPSEEK_API_KEY` trong `.env`. Nếu vừa đổi key, chạy
+Đặt `GEMINI_API_KEY` trong `.env`. Nếu vừa đổi key, chạy
 `docker compose up -d api` để Compose tạo lại container với key mới.
 
 Trong Swagger, mở `POST /v1/answer` với cùng Bearer service key và gửi body
@@ -81,9 +81,9 @@ giống `POST /v1/search`:
 
 Kết quả `200` có `answer`, `refused` và `citations` gồm ID tài liệu/chunk,
 tên file, số trang hoặc offset. Nếu Board không có tài liệu phù hợp, endpoint
-trả lời từ chối với `refused: true` mà không gọi DeepSeek. Nếu có bằng chứng
-nhưng chưa đặt `DEEPSEEK_API_KEY`, endpoint trả `503`. Mỗi câu hỏi có bằng chứng
-có thể tạo một request DeepSeek thật. Key này chỉ đặt phía server; không nhập
+trả lời từ chối với `refused: true` mà không gọi Gemini. Nếu có bằng chứng
+nhưng chưa đặt `GEMINI_API_KEY`, endpoint trả `503`. Mỗi câu hỏi có bằng chứng
+có thể tạo một request Gemini thật. Key này chỉ đặt phía server; không nhập
 vào Swagger và không chia sẻ trong ảnh chụp.
 
 Nếu cần một lượt demo nhanh hơn trên corpus nhỏ, thử `top_k: 3` và

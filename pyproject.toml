@@ -38,6 +38,7 @@ addopts = "--import-mode=importlib"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
+    "cloud: explicit opt-in live Gemini LLM calls with synthetic evidence",
     "integration: marks tests as requiring external services (e.g. running Apache Tika server)",
     "real_model: marks tests that require downloading and running real BGE-M3 model weights",
     "database: marks tests as requiring a live PostgreSQL test database with pgvector",

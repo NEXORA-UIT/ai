@@ -1,5 +1,6 @@
 """Control-flow doubles; no network, SDK, keys or database."""
 
+import os
 from collections import deque
 from dataclasses import dataclass
 
@@ -80,3 +81,16 @@ def provider_builder(clock):
 @pytest.fixture
 def answer():
     return ModelReply(text="**Board summary:** one overdue card [C1].")
+
+
+def require_cloud_opt_in():
+    """Keys alone never authorize paid calls from the test suite."""
+    if os.environ.get("RUN_CLOUD_TESTS") != "1":
+        pytest.skip("Live LLM tests require explicit RUN_CLOUD_TESTS=1")
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        pytest.skip("Live LLM tests require a configured Gemini key")
+
+
+@pytest.fixture
+def cloud_llm_opt_in():
+    require_cloud_opt_in()

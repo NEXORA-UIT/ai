@@ -54,15 +54,17 @@ Không triển khai theo chỉ thị v0.5. Không xóa adapter legacy/private en
 - [x] Implement Gemini env factory và bridges. Tạo RAG session sau retrieval, Agent session quanh run; giữ5/3/1/40s, output2048/4096, existing JSON validation/correction và Board-provider precedence. Default paths không chọn Groq/DeepSeek; legacy public adapters/injection vẫn chạy tests cũ.
 - [x] Chạy targeted API/agent/answering/provider tests, full regression, Ruff/format/lock/diff/audit; evidence và review trước commit `feat(llm): switch RAG and Agent to Gemini only`.
 
-### Task 5: Smoke thật, tài liệu và bàn giao — PENDING
+### Task 5: Smoke thật, tài liệu và bàn giao — BLOCKED (live acceptance)
+
+Đã thử Google thật: RAG timeout30s, Agent503, 2fail/exit1. Giữ nguyênHydrogen/MEDIUM/30s, không retry/fallback. Xem evidence/task5-results.md; chưa đóng issue. Tests/docs/import fix có thể commit local sau review, cloud happy-path acceptance vẫn chưa đạt.
 
 **Files:** cloud/import tests; .env.example/compose/README/testing docs tối thiểu; evidence/handover. Không đổi embedding/schema/cleanup #6.
 
-- [ ] Tests opt-in guard RUN_CLOUD_TESTS=1, import/health không khởi tạo clients. Reuse marker/fixture #6 nếu đã merge; không duplicate cloud framework.
+- [x] Tests opt-in guard RUN_CLOUD_TESTS=1, import/health không khởi tạo clients. Reuse marker/fixture #6 nếu đã merge; không duplicate cloud framework.
 - [ ] Smoke Google thật khi có key/opt-in: RAG source fixture tổng hợp + validator và Agent tool→answer với Board fixture read-only/runner thật. Ghi model requested/returned, SDK, thinking/deadline và kết quả thật; không gửi dữ liệu nhóm/keys/thoughts ra log.
-- [ ] Thiếu key/quota/model thì ghi BLOCKED/SKIP/FAIL, không đổi model, không giả mock là cloud pass. Không cần Groq/DeepSeek keys/smoke. Không gây quota outage để test failure.
-- [ ] Nếu dependency #6/Backend/DB thật chưa có thì ghi integration pending; không nhập nguyên nhánh khác. Reuse native PG17/Tika fixtures khi phù hợp và được phép.
-- [ ] Cập nhật Gemini env/Compose/README; legacy env không là fallback. Bàn giao Backend/Frontend60s và unavailable-vs-no-evidence mapping cho owner, không sửa repo khác.
+- [x] Thiếu key/quota/model thì ghi BLOCKED/SKIP/FAIL, không đổi model, không giả mock là cloud pass. Không cần Groq/DeepSeek keys/smoke. Không gây quota outage để test failure.
+- [x] Nếu dependency #6/Backend/DB thật chưa có thì ghi integration pending; không nhập nguyên nhánh khác. Reuse native PG17/Tika fixtures khi phù hợp và được phép.
+- [x] Cập nhật Gemini env/Compose/README; legacy env không là fallback. Bàn giao Backend/Frontend60s và unavailable-vs-no-evidence mapping cho owner, không sửa repo khác.
 - [ ] Full gates, evidence, review toàn diff, commit `test(llm): verify Gemini and document integration evidence`. Không push/PR khi chưa được phép.
 
 ## Quality gate mỗi commit
