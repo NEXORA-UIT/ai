@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Người dùng chọn triển khai tuần tự, test có bằng chứng và reviewer trước mỗi commit.
 
-**Status:** APPROVED v0.4 ngày13/12/2026, người dùng duyệt cả spec/plan và yêu cầu bắt đầu Task1 tuần tự, test có bằng chứng và review trước mỗi commit. Task1 complete; evidence và review đã đạt, commit local theo plan. Task2–5 chưa bắt đầu. Chưa cho phép push/PR.
+**Status:** APPROVED v0.4 ngày13/12/2026, người dùng duyệt cả spec/plan và yêu cầu bắt đầu Task1 tuần tự, test có bằng chứng và review trước mỗi commit. Task1–2 complete; evidence và review đã đạt, commit local theo plan. Task3–5 chưa bắt đầu. Chưa cho phép push/PR.
 
 **Goal:** Dùng gemini-4-hydrogen cho RAG/Agent, có fallback đúng policy và giữ chức năng, nguồn, Board scope hiện có.
 
@@ -83,15 +83,15 @@ Tên file mới là đề xuất cấu trúc; file hiện có đã đối chiế
 
 **Files:** Create `src/providers/gemini/{__init__,client}.py`, `tests/providers/gemini/test_client.py`; Modify `pyproject.toml`, `uv.lock`, `.env.example` cho SDK/model cần thiết.
 
-**Consumes:** Task1 LlmRequest/typed failures. **Produces:** `GeminiLlmProvider(*, api_key, model='gemini-4-hydrogen', thinking_level='medium', client_factory=None)` implement AsyncLlmProvider. Thinking medium đã được người dùng chọn; phần triển khai vẫn chờ duyệt toàn bộ spec/plan.
+**Consumes:** Task1 LlmRequest/typed failures. **Produces:** `GeminiLlmProvider(*, api_key, model='gemini-4-hydrogen', thinking_level='medium', client_factory=None)` implement AsyncLlmProvider. Thinking medium và spec/plan v0.4 đã được duyệt; người dùng cho triển khai Task2 sau Task1.
 
-- [ ] Viết test SDK request serialization với transport giả: model hydrogen, RAG JSON schema answer/cited_chunk_ids, Agent function declarations đúng tool được cấp; `automatic_function_calling` disabled, SDK attempts1, timeout<=remaining. Không dùng SDK automatic execution.
-- [ ] Viết parser/history tests: text bỏ thinking parts, function name/arguments/call_id đúng, same-provider opaque parts/signature được giữ; incomplete/malformed/multiple tool calls không tự chạy hoặc mở rộng correction policy. Giữ ModelReply/Message boundary hiện có.
-- [ ] Viết elapsed-deadline test bằng HTTP local nhỏ giọt có timeout ngắn được inject; chứng minh cancellation, close và không publish kết quả đến muộn, không đợi30s trong unit test. Kiểm import/constructor không tạo cloud request.
-- [ ] Run `uv run pytest tests/providers/gemini/test_client.py -q` để thấy RED; ghi rõ expected missing adapter hoặc wire contract khác, không coi lỗi test fixture là bằng chứng feature fail.
-- [ ] Thêm google-genai>=2.34,<3 nếu base chưa có, khóa version thực tế. Triển khai GenerateContent async client trong loop sở hữu; cấu hình thinking_level, không dùng thinking_budget cũ. Runtime không yêu cầu đổi endpoint public.
-- [ ] Nếu SDK đã khóa không biểu đạt Gemini4 contract, xác minh bằng test rồi nâng riêng SDK trong giới hạn đã duyệt; không đổi model hoặc cài framework mới để che lỗi.
-- [ ] Run targeted GREEN rồi unit/offline regression; evidence ghi SDK/client serialized contract, chưa gọi cloud. Review và commit `feat(llm): add Gemini Hydrogen text and tool adapter`.
+- [x] Viết test SDK request serialization với transport giả: model hydrogen, RAG JSON schema answer/cited_chunk_ids, Agent function declarations đúng tool được cấp; `automatic_function_calling` disabled, SDK attempts1, timeout<=remaining. Không dùng SDK automatic execution.
+- [x] Viết parser/history tests: text bỏ thinking parts, function name/arguments/call_id đúng, same-provider opaque parts/signature được giữ; incomplete/malformed/multiple tool calls không tự chạy hoặc mở rộng correction policy. Giữ ModelReply/Message boundary hiện có.
+- [x] Viết elapsed-deadline test bằng HTTP local nhỏ giọt có timeout ngắn được inject; chứng minh cancellation, close và không publish kết quả đến muộn, không đợi30s trong unit test. Kiểm import/constructor không tạo cloud request.
+- [x] Run `uv run pytest tests/providers/gemini/test_client.py -q` để thấy RED; ghi rõ expected missing adapter hoặc wire contract khác, không coi lỗi test fixture là bằng chứng feature fail.
+- [x] Thêm google-genai>=2.34,<3 nếu base chưa có, khóa version thực tế. Triển khai GenerateContent async client trong loop sở hữu; cấu hình thinking_level, không dùng thinking_budget cũ. Runtime không yêu cầu đổi endpoint public.
+- [x] Nếu SDK đã khóa không biểu đạt Gemini4 contract, xác minh bằng test rồi nâng riêng SDK trong giới hạn đã duyệt; không đổi model hoặc cài framework mới để che lỗi.
+- [x] Run targeted GREEN rồi unit/offline regression; evidence ghi SDK/client serialized contract, chưa gọi cloud. Review và commit `feat(llm): add Gemini Hydrogen text and tool adapter`.
 
 ### Task 3: Groq và DeepSeek dự phòng, history portability
 

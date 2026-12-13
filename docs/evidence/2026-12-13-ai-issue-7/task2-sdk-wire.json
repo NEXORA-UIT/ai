@@ -1,0 +1,104 @@
+{
+  "sdk": "2.34.0",
+  "transport": "httpx.MockTransport, synthetic data only",
+  "request_bodies": [
+    {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "Synthetic evidence [S1]"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "systemInstruction": {
+        "parts": [
+          {
+            "text": "Ground answers."
+          }
+        ],
+        "role": "user"
+      },
+      "generationConfig": {
+        "maxOutputTokens": 2048,
+        "responseMimeType": "application/json",
+        "responseJsonSchema": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            },
+            "cited_chunk_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "answer",
+            "cited_chunk_ids"
+          ],
+          "additionalProperties": false
+        },
+        "thinkingConfig": {
+          "thinking_level": "MEDIUM"
+        }
+      }
+    },
+    {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "Board progress?"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "tools": [
+        {
+          "functionDeclarations": [
+            {
+              "description": "Read documents in the current authorized Board.",
+              "name": "search_board_documents",
+              "parameters_json_schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 4096,
+        "thinkingConfig": {
+          "thinking_level": "MEDIUM"
+        }
+      }
+    }
+  ],
+  "http_options": [
+    {
+      "timeout_ms": 30000,
+      "retry_attempts": 1
+    },
+    {
+      "timeout_ms": 30000,
+      "retry_attempts": 1
+    }
+  ]
+}

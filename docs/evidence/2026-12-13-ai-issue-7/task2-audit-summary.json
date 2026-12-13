@@ -1,0 +1,13 @@
+{
+  "audit_exit_code": 1,
+  "total_advisories": 30,
+  "new_advisories_since_task1": [],
+  "affected_dependencies": [
+    {
+      "name": "filelock",
+      "version": "4.2.4",
+      "advisory_count": 30
+    }
+  ],
+  "baseline_details": "task1-dependency-audit.json"
+}
