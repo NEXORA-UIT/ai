@@ -33,7 +33,7 @@ Thay đổi chỉ áp dụng LLM chat/Agent của #7; không thay policy embeddi
 - Task2 commit `4e472c6`: Gemini adapter và SDK2.34.0; 29 adapter tests, full691pass37skip tại thời điểm đó.
 - Điều chỉnh A hoàn thành tại `f746255`: bỏ cursor/fallback, session chỉ nhận Gemini, thay tests policy cũ và ghi evidence riêng.
 - Task3 cũ (Groq/DeepSeek fallback adapters) **CANCELLED** theo chỉ thị mới; không triển khai.
-- Task4: default RAG/Agent đã nối Gemini, được xác minh offline; xem task4-results.md. Task5 đã thử Google thật nhưng chưa nghiệm thu: RAG timeout30s, Agent503; tests/config/docs chuẩn bị xong, live happy path BLOCKED. Chưa khẳng định model access hoặc deployment readiness.
+- Task4: default RAG/Agent đã nối Gemini, được xác minh offline; xem task4-results.md. Task5 từng có timeout/503; lượt mới với production diagnostics đã2pass, verified source/card và returnedHydrogen. Giữ bằng chứng các lượt thất bại vì độ trễ vẫn biến động; không suy ra production ổn định hay Backend/DB thật đã kiểm thử. Lượt này đã xác minh model trả vềHydrogen; chưa khẳng định deployment readiness hay tính ổn định.
 - Worktree `C:/Users/ADMIN/.codex/worktrees/nexora-ai7/ai`, branch `feat/ws2-gemini-llm`. Giữ các worktree khác và nhánh #6/PR13 nguyên trạng. Không nhập code #6 chưa merge; không gỡ model local ngoài phạm vi #7.
 
 ## 4. Thiết kế
@@ -98,3 +98,12 @@ v0.4 đã duyệt trước Task1/2. Người dùng sau đó duyệt v0.5 Gemini-
 - https://protobuf.dev/programming-guides/json/
 
 Bằng chứng v0.4 được giữ nguyên để đối chiếu commit lịch sử; bằng chứng điều chỉnh A và source hiện tại quyết định policy mới.
+
+## Approved diagnostic follow-up
+
+User approved safe opt-in timing summaries while keeping Hydrogen/MEDIUM/30s.
+GEMINI_DIAGNOSTICS=1 enables INFO logs; default0. Bound phase names/fields,
+per-attempt random correlation ID, kind, status, elapsed/remaining timeout and
+outcome only. No prompts, answers, headers, URL/query, key, exception text,
+tool results or native signatures. Preserve SDK payload/retry/cancellation and
+public response contracts; log handlers must not mask a completion/error.

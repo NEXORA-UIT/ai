@@ -1,14 +1,9 @@
 # AI #7 overall status
 
-**Task5 live acceptance BLOCKED; issue #7 is not fully accepted.**
+**Latest real Google smoke passed2/2 with production diagnostic logging.**
 
-Latest user-requested rerun used the current worktree key: both RAG/Agent exhausted30s. Model metadata GET returned200, but generation has not passed. [Local-key rerun](local-key-results.md).
+RAG4.985s and Agent14.578s, returnedHydrogen, MEDIUM and shared30s unchanged; verified fixture source/card references. [Latest logging results](diagnostic-logging-results.md).
 
-Gemini-only implementation (approved v0.5) is in place: session/budget, SDK adapter, RAG/Agent defaults and controlled errors. Old fallback Task3 is cancelled. Offline tests pass, but the real Google happy paths did not pass.
+Historical failures remain important: [previous local-key run](local-key-results.md) had two timeouts; [investigation](timeout-diagnosis.md) recorded mixed success and timeout without model/budget changes. Logging is not a latency fix. Do not infer stable service or real Backend/DB integration from a single passing synthetic-source run.
 
-- [Task5 actual results](task5-results.md): real RAG timeout30s and Agent503; no model/budget substitution.
-- [Cloud metadata](cloud-results.json), [environment](environment.json).
-- [Task4 offline service verification](task4-results.md).
-- [Current policy adjustment](gemini-only-results.md).
-
-Do not close the issue or claim deployment readiness based on mocks/751 offline passes. No push/PR has been authorized.
+Code uses Gemini-only approved v0.5; fallback Task3 cancelled. No deployment, push/PR or external issue closure has been authorized.

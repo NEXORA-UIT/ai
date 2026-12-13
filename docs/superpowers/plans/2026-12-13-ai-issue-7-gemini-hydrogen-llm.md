@@ -54,21 +54,34 @@ Không triển khai theo chỉ thị v0.5. Không xóa adapter legacy/private en
 - [x] Implement Gemini env factory và bridges. Tạo RAG session sau retrieval, Agent session quanh run; giữ5/3/1/40s, output2048/4096, existing JSON validation/correction và Board-provider precedence. Default paths không chọn Groq/DeepSeek; legacy public adapters/injection vẫn chạy tests cũ.
 - [x] Chạy targeted API/agent/answering/provider tests, full regression, Ruff/format/lock/diff/audit; evidence và review trước commit `feat(llm): switch RAG and Agent to Gemini only`.
 
-### Task 5: Smoke thật, tài liệu và bàn giao — BLOCKED (live acceptance)
+### Task 5: Smoke thật, tài liệu và bàn giao — latest smoke PASS; historical latency failures retained
 
-Đã thử Google thật: lượt đầu RAG timeout30s, Agent503; lượt sau theo yêu cầu user với key tại worktree hiện tại cả hai timeout30s, 2fail/exit1. Read-only metadataGET200; chưa xác nhận generation thành công. Giữ nguyênHydrogen/MEDIUM/30s, không retry/fallback. Xem evidence/task5-results.md; chưa đóng issue. Tests/docs/import fix có thể commit local sau review, cloud happy-path acceptance vẫn chưa đạt.
+Lượt mới với production diagnostics: 2pass21.27s, RAG4.985s/Agent14.578s và verified references, returnedHydrogen. Giữ nguyênHydrogen/MEDIUM/30s, không retry/fallback. Các lượt timeout/503 trước được giữ nguyên làm lịch sử. Xem diagnostic-logging-results.md cho kết quả mới và task5-results.md cho lượt cũ. Không suy ra độ trễ ổn định hay real Backend/DB integration; chưa đóng issue hoặc cho phép deployment/push/PR.
 
 **Files:** cloud/import tests; .env.example/compose/README/testing docs tối thiểu; evidence/handover. Không đổi embedding/schema/cleanup #6.
 
 - [x] Tests opt-in guard RUN_CLOUD_TESTS=1, import/health không khởi tạo clients. Reuse marker/fixture #6 nếu đã merge; không duplicate cloud framework.
-- [ ] Smoke Google thật khi có key/opt-in: RAG source fixture tổng hợp + validator và Agent tool→answer với Board fixture read-only/runner thật. Ghi model requested/returned, SDK, thinking/deadline và kết quả thật; không gửi dữ liệu nhóm/keys/thoughts ra log.
+- [x] Smoke Google thật khi có key/opt-in: RAG source fixture tổng hợp + validator và Agent tool→answer với Board fixture read-only/runner thật. Ghi model requested/returned, SDK, thinking/deadline và kết quả thật; không gửi dữ liệu nhóm/keys/thoughts ra log.
 - [x] Thiếu key/quota/model thì ghi BLOCKED/SKIP/FAIL, không đổi model, không giả mock là cloud pass. Không cần Groq/DeepSeek keys/smoke. Không gây quota outage để test failure.
 - [x] Nếu dependency #6/Backend/DB thật chưa có thì ghi integration pending; không nhập nguyên nhánh khác. Reuse native PG17/Tika fixtures khi phù hợp và được phép.
 - [x] Cập nhật Gemini env/Compose/README; legacy env không là fallback. Bàn giao Backend/Frontend60s và unavailable-vs-no-evidence mapping cho owner, không sửa repo khác.
-- [ ] Full gates, evidence, review toàn diff, commit `test(llm): verify Gemini and document integration evidence`. Không push/PR khi chưa được phép.
+- [x] Full gates/evidence và review: các commit test/import/evidence đã local; latest diagnostic follow-up commit sau final evidence review. Audit30 inherited, không gọi là green. Không push/PR khi chưa được phép.
 
 ## Quality gate mỗi commit
 
 `uv run ruff check .`; format-check các Python files trong diff; `uv lock --check`; `uv run pytest` (offline, không shared DB/paid providers); `uvx pip-audit --path .venv/Lib/site-packages --format json --output <ignored raw>`; `git diff --check`. Ghi command/exit/pass/fail/skip và reviewer verdict. Audit phải ghi rõ inherited/new findings; không tự nâng dependency ngoài scope.
 
 Giữ raw logs ignored, public evidence sanitized, private env/worktrees không động đến. Mark complete sau tests/review và local commit thực tế; cập nhật ledger theo SHA. Không coi Task1/2 hoặc Điều chỉnh A là đã hoàn thành toàn issue #7.
+
+## Approved follow-up: safe Gemini diagnostic logs — VERIFIED (local commit)
+
+User approved adding diagnostic logs after the intermittent latency investigation,
+without changing Hydrogen/MEDIUM/30s. No push/PR. This is observability, not a
+promise to fix Google latency or accept the previously failing live scenarios.
+
+- [x] RED privacy/phase/cancellation/disabled-flag/logger-failure tests.
+- [x] Opt-in GEMINI_DIAGNOSTICS=1, default0; one bounded JSON summary/attempt.
+- [x] Fixed hooks surviving copied SDK options; tests keep secrets/content absent.
+- [x] Local real slow-HTTP cancellation records waiting body/cleanup and closes.
+- [x] Full regression/lint/format/lock/Compose/audit and sanitized evidence (audit inherited30, not green).
+- [x] Independent source review approved; local commit after final evidence review, no push/PR.

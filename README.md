@@ -135,3 +135,8 @@ and [integration handover](docs/handovers/2026-12-13-ai-issue-7-gemini-only.md).
 Live smoke is explicit opt-in, uses synthetic evidence and may incur API costs.
 Offline passing tests do not establish live model availability; inspect the
 [issue #7 evidence](docs/evidence/2026-12-13-ai-issue-7/README.md) for actual outcomes.
+
+For intermittent LLM latency, opt in to sanitized phase summaries with
+`GEMINI_DIAGNOSTICS=1`; default0. See the
+[diagnostic guide](docs/guides/testing.md#gemini-diagnostic-timing-logs).
+This does not increase the30-second budget or enable retries/fallback.

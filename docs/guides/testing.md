@@ -57,3 +57,35 @@ access must be reported as actual FAIL/BLOCKED; do not substitute mocks for PASS
 Run offline with `RUN_CLOUD_TESTS=0`. Cold-process import/health tests also check
 that provider imports create no clients. The unchanged legacy DeepSeek/Groq
 smoke tests have their own flags and are not default-service acceptance tests.
+
+## Gemini diagnostic timing logs
+
+Set `GEMINI_DIAGNOSTICS=1` server-side to enable one INFO JSON summary per model
+attempt on `uvicorn.error.nexora.llm.gemini`. Default is0; Compose forwards the flag.
+The current developer worktree can opt in through its ignored private `.env`.
+Restart the service after changing its environment; loading the file is still
+owned by the existing entrypoint, not the adapter.
+
+Each summary has a random per-attempt ID, request kind, fixed model/thinking,
+remaining attempt timeout, elapsed milliseconds, outcome, optional HTTP status,
+failure stage, last observed network phase and bounded phase timings. It never
+stores/logs prompts, answers, tools/results, headers, URLs, credentials, exception
+text or native signatures. Logger failure does not replace completion/errors.
+
+Phases cover serialization, client setup, TCP connect, TLS, request headers/body,
+response-header wait/body read, SDK generation, parse and cleanup. Generation
+contains network/SDK time: do not sum all overlapping phase durations. Missing
+network phases mean unavailable observations (e.g. injected transport/trace),
+not zero latency. Mock transports do not naturally emit TCP/TLS trace events.
+Cancellation is logged as cancelled; use the existing public model_timeout or
+caller context to distinguish deadline expiry from other cancellation.
+
+The hooks do not change model, MEDIUM profile, 30s shared active budget, tool
+policy, SDK attempts1, or no-fallback behavior. A custom client factory that
+replaces the supplied event hooks cannot provide complete network timings.
+
+Example local startup with the flag in `.env` (the key stays server-side):
+
+```powershell
+uv run --locked --env-file .env uvicorn src.main:app --host 127.0.0.1 --port 8000
+```

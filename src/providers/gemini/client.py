@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from google.genai import errors, types
 from pydantic import ValidationError
 
 from src.agent.runner import Message, ModelIncompleteError, ModelReply, ToolCall
+from src.providers.gemini.diagnostics import GeminiAttemptDiagnostics
 from src.providers.llm.contracts import (
     LlmConfigurationError,
     LlmHttpError,
@@ -161,6 +163,7 @@ class GeminiLlmProvider:
         model: str = "gemini-4-hydrogen",
         thinking_level: str = "medium",
         client_factory: Callable | None = None,
+        diagnostics: bool | None = None,
     ) -> None:
         if (
             not isinstance(api_key, str)
@@ -174,6 +177,13 @@ class GeminiLlmProvider:
         self._model = model.strip()
         self._thinking_level = thinking_level.upper()
         self._client_factory = client_factory or genai.Client
+        if diagnostics is not None and not isinstance(diagnostics, bool):
+            raise LlmConfigurationError("invalid_provider_config")
+        self._diagnostics = (
+            os.environ.get("GEMINI_DIAGNOSTICS") == "1"
+            if diagnostics is None
+            else diagnostics
+        )
 
     async def generate(
         self,
@@ -188,56 +198,76 @@ class GeminiLlmProvider:
             or timeout_seconds < 0.001
         ):
             raise TimeoutError("LLM provider timed out")
-        try:
-            contents, instructions = _history(request.messages)
-            config = types.GenerateContentConfig(
-                system_instruction=instructions or None,
-                max_output_tokens=2048 if request.kind == "rag" else 4096,
-                thinking_config=types.ThinkingConfig(
-                    thinking_level=self._thinking_level
-                ),
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                    disable=True
-                ),
-                automatic_continuation=False,
+        with GeminiAttemptDiagnostics(
+            enabled=self._diagnostics,
+            kind=request.kind,
+            thinking=self._thinking_level,
+            timeout_seconds=timeout_seconds,
+        ) as diagnostic:
+            return await self._generate(
+                request, timeout_seconds=timeout_seconds, diagnostic=diagnostic
             )
-            if request.kind == "rag":
-                config.response_mime_type = "application/json"
-                config.response_json_schema = request.response_schema
-            elif request.tools:
-                config.tools = [
-                    types.Tool(
-                        function_declarations=[
-                            types.FunctionDeclaration(
-                                name=tool["name"],
-                                description=tool.get("description"),
-                                parameters_json_schema=tool.get("parameters"),
-                            )
-                            for tool in request.tools
-                        ]
-                    )
-                ]
+
+    async def _generate(self, request, *, timeout_seconds, diagnostic):
+        try:
+            with diagnostic.phase("serialize"):
+                contents, instructions = _history(request.messages)
+                config = types.GenerateContentConfig(
+                    system_instruction=instructions or None,
+                    max_output_tokens=2048 if request.kind == "rag" else 4096,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=self._thinking_level
+                    ),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                        disable=True
+                    ),
+                    automatic_continuation=False,
+                )
+                if request.kind == "rag":
+                    config.response_mime_type = "application/json"
+                    config.response_json_schema = request.response_schema
+                elif request.tools:
+                    config.tools = [
+                        types.Tool(
+                            function_declarations=[
+                                types.FunctionDeclaration(
+                                    name=tool["name"],
+                                    description=tool.get("description"),
+                                    parameters_json_schema=tool.get("parameters"),
+                                )
+                                for tool in request.tools
+                            ]
+                        )
+                    ]
         except (ValueError, KeyError, TypeError):
             raise LlmProtocolError() from None
 
         try:
-            client = self._client_factory(
-                api_key=self._api_key,
-                vertexai=False,
-                http_options=types.HttpOptions(
-                    timeout=int(timeout_seconds * 1000),
-                    retry_options=types.HttpRetryOptions(attempts=1),
-                ),
-            )
+            with diagnostic.phase("client_setup"):
+                client = self._client_factory(
+                    api_key=self._api_key,
+                    vertexai=False,
+                    http_options=types.HttpOptions(
+                        timeout=int(timeout_seconds * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                        async_client_args=(
+                            {"event_hooks": diagnostic.http_hooks()}
+                            if self._diagnostics
+                            else None
+                        ),
+                    ),
+                )
         except Exception:
             raise LlmConfigurationError("invalid_provider_config") from None
         try:
-            response = await client.aio.models.generate_content(
-                model=self._model,
-                contents=contents,
-                config=config,
-            )
-            return _reply(response, kind=request.kind)
+            with diagnostic.phase("generate"):
+                response = await client.aio.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+            with diagnostic.phase("parse"):
+                return _reply(response, kind=request.kind)
         except errors.APIError as exc:
             if isinstance(exc.code, int) and 100 <= exc.code <= 599:
                 raise LlmHttpError(exc.code) from None
@@ -249,7 +279,8 @@ class GeminiLlmProvider:
         except (ValidationError, ValueError, TypeError):
             raise LlmProtocolError() from None
         finally:
-            try:
-                await client.aio.aclose()
-            finally:
-                client.close()
+            with diagnostic.phase("cleanup"):
+                try:
+                    await client.aio.aclose()
+                finally:
+                    client.close()

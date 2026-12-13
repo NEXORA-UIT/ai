@@ -1,4 +1,6 @@
-# AI #7 Task5 verification — live acceptance BLOCKED
+# AI #7 Task5 verification — historical failed run
+
+**Historical record at `52635e2`.** A later production-diagnostics run passed2/2; see [latest results](diagnostic-logging-results.md). Failures below remain unchanged as evidence of that earlier run.
 
 Base: `9cc459e`. User authorized real Gemini testing with synthetic evidence. Task5 is **not complete**: both real-cloud happy-path tests failed. Code/tests/docs can be locally committed after review, but this report does not approve issue closure, deployment, push or PR.
 
