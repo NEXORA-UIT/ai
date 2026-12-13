@@ -1,6 +1,6 @@
 # AI issue #7 evidence
 
-**Live acceptance BLOCKED:** Google RAG timed out at30s and Agent returned503. [Overall results](results.md) / [Task5 evidence](task5-results.md). Offline success is not cloud acceptance.
+**Live acceptance BLOCKED:** latest current-worktree-key rerun timed out at30s for both RAG/Agent. [Latest rerun](local-key-results.md). Initial run recorded RAG timeout and Agent503. [Overall results](results.md) / [Task5 evidence](task5-results.md). Offline success is not cloud acceptance.
 
 **Current policy: approved v0.5, Gemini only.** Former Task3 fallback adapters are cancelled. Task1/2 records describe their historical commits; current adjustment supersedes their multi-provider policy.
 

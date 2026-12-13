@@ -56,7 +56,7 @@ Không triển khai theo chỉ thị v0.5. Không xóa adapter legacy/private en
 
 ### Task 5: Smoke thật, tài liệu và bàn giao — BLOCKED (live acceptance)
 
-Đã thử Google thật: RAG timeout30s, Agent503, 2fail/exit1. Giữ nguyênHydrogen/MEDIUM/30s, không retry/fallback. Xem evidence/task5-results.md; chưa đóng issue. Tests/docs/import fix có thể commit local sau review, cloud happy-path acceptance vẫn chưa đạt.
+Đã thử Google thật: lượt đầu RAG timeout30s, Agent503; lượt sau theo yêu cầu user với key tại worktree hiện tại cả hai timeout30s, 2fail/exit1. Read-only metadataGET200; chưa xác nhận generation thành công. Giữ nguyênHydrogen/MEDIUM/30s, không retry/fallback. Xem evidence/task5-results.md; chưa đóng issue. Tests/docs/import fix có thể commit local sau review, cloud happy-path acceptance vẫn chưa đạt.
 
 **Files:** cloud/import tests; .env.example/compose/README/testing docs tối thiểu; evidence/handover. Không đổi embedding/schema/cleanup #6.
 
