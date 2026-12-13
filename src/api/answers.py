@@ -24,6 +24,7 @@ from src.api.config import (
 from src.api.schemas import AnswerResponse, CitationResponse, SearchRequest
 from src.api.security import require_service_key
 from src.persistence.errors import DatabaseConnectionError
+from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Answers"])
 logger = logging.getLogger("uvicorn.error")
@@ -34,7 +35,7 @@ logger = logging.getLogger("uvicorn.error")
     response_model=AnswerResponse,
     summary="Answer a question from one Board's documents",
     description=(
-        "Retrieve Board-scoped evidence, generate a grounded answer with DeepSeek, "
+        "Retrieve Board-scoped evidence, generate a grounded answer with Gemini, "
         "and return verified citations. The caller must already be authorized "
         "for the supplied Board."
     ),
@@ -42,7 +43,7 @@ logger = logging.getLogger("uvicorn.error")
         401: {"description": "Missing or invalid service key"},
         422: {"description": "Invalid question, Board ID, or result limits"},
         502: {"description": "Answer provider failed"},
-        503: {"description": "AI database or DeepSeek key is unavailable"},
+        503: {"description": "AI database or model configuration is unavailable"},
     },
     dependencies=[Depends(require_service_key)],
 )
@@ -62,7 +63,7 @@ def answer_board_question(request: SearchRequest) -> AnswerResponse:
         ) from exc
     except AnswerConfigurationError as exc:
         raise HTTPException(
-            status_code=503, detail="DeepSeek API key is not configured"
+            status_code=503, detail="AI model is not configured"
         ) from exc
     except EvidenceScopeError as exc:
         logger.exception("RAG answer evidence scope failed")
@@ -71,7 +72,7 @@ def answer_board_question(request: SearchRequest) -> AnswerResponse:
         ) from exc
     except AnswerProviderError as exc:
         logger.exception("RAG answer provider failed")
-        raise HTTPException(status_code=502, detail="Answer provider failed") from exc
+        raise HTTPException(status_code=502, detail=AI_UNAVAILABLE_MESSAGE) from exc
     except AnswerRetrievalError as exc:
         logger.exception("RAG answer retrieval failed")
         raise HTTPException(status_code=500, detail="Answer retrieval failed") from exc

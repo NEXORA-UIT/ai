@@ -14,3 +14,8 @@ non-refusal answer, cite one or more chunk IDs that appear in the supplied
 `document_context`. Do not invent chunk IDs or cite evidence that was not
 provided. Keep the answer concise and distinguish facts supported by the
 documents from anything they do not establish.
+
+Write the `answer` in the language of the user's question. Preserve literal card
+names, statuses and source identifiers. Use readable Markdown inside the answer
+string: short paragraphs, bullets, bold text or tables when helpful. Keep simple
+answers short. Never wrap the structured JSON object in a Markdown code fence.

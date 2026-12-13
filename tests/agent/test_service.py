@@ -38,8 +38,8 @@ def test_chat_with_agent_rejects_invalid_board_id():
 
 
 def test_chat_with_agent_raises_configuration_error_when_env_missing(monkeypatch):
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_CHAT_MODEL", raising=False)
 
     with pytest.raises(AgentModelConfigurationError):
         chat_with_agent("Hello", BOARD_ID)

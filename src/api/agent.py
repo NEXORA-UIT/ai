@@ -20,6 +20,7 @@ from src.api.schemas import (
 )
 from src.api.security import require_service_key
 from src.persistence.errors import DatabaseConnectionError
+from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
 logger = logging.getLogger("uvicorn.error")
@@ -39,7 +40,7 @@ logger = logging.getLogger("uvicorn.error")
         401: {"description": "Missing or invalid service key"},
         422: {"description": "Invalid question, Board ID, or limits"},
         500: {"description": "Agent execution failed"},
-        503: {"description": "AI database or Groq model is unavailable"},
+        503: {"description": "AI database or model configuration is unavailable"},
     },
     dependencies=[Depends(require_service_key)],
 )
@@ -59,7 +60,7 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
     except AgentModelConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Groq agent model is not configured",
+            detail="AI model is not configured",
         ) from exc
     except ValueError as exc:
         raise HTTPException(
@@ -79,7 +80,11 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
         question=request.question,
         status=result.status,
         reason_code=result.reason_code,
-        answer=result.answer,
+        answer=(
+            AI_UNAVAILABLE_MESSAGE
+            if result.status in {"model_error", "model_timeout", "model_incomplete"}
+            else result.answer
+        ),
         citations=[
             AgentCitation(
                 label=citation.label,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from importlib import import_module
 from uuid import UUID
 
 from fastapi.testclient import TestClient
 
+from src.agent.runner import ModelReply
 from src.main import create_app
 from src.retrieval.schemas import RerankedChunk, SourceChunk
 
@@ -57,7 +59,7 @@ def test_missing_prompt_returns_sanitized_error(monkeypatch) -> None:
         raise FileNotFoundError("/app/src/answering/system_prompt.md")
 
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(service, "_retrieve_evidence", lambda *_args, **_kw: [_chunk()])
     monkeypatch.setattr(service, "answer_with_sources", fail_generation)
 
@@ -70,10 +72,10 @@ def test_missing_prompt_returns_sanitized_error(monkeypatch) -> None:
 
 def test_answer_returns_grounded_text_and_verified_citation(monkeypatch) -> None:
     retrieval_module = import_module("src.retrieval.search_documents")
-    provider_module = import_module("src.providers.deepseek.client")
+    provider_module = import_module("src.providers.llm.factory")
 
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-deepseek-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     observed: dict[str, object] = {}
 
     def retrieve(question, board_id, *, top_k, candidate_k):
@@ -85,26 +87,24 @@ def test_answer_returns_grounded_text_and_verified_citation(monkeypatch) -> None
         )
         return [_chunk()]
 
-    class FakeDeepSeekClient:
-        def __init__(self):
+    class FakeGeminiProvider:
+        def __init__(self, **_kwargs):
             pass
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def complete(self, _prompt):
-            return {
-                "answer": "It stores project documents.",
-                "cited_chunk_ids": [CHUNK_ID],
-            }
+        async def generate(self, _request, *, timeout_seconds):
+            return ModelReply(
+                json.dumps(
+                    {
+                        "answer": "It stores project documents.",
+                        "cited_chunk_ids": [CHUNK_ID],
+                    }
+                )
+            )
 
     monkeypatch.setattr(
         retrieval_module, "retrieve_reranked_chunks", retrieve, raising=False
     )
-    monkeypatch.setattr(provider_module, "DeepSeekAnswerClient", FakeDeepSeekClient)
+    monkeypatch.setattr(provider_module, "GeminiLlmProvider", FakeGeminiProvider)
 
     with TestClient(create_app()) as client:
         response = _post(client)
@@ -139,7 +139,7 @@ def test_answer_refuses_empty_board_without_provider_key(monkeypatch) -> None:
     retrieval_module = import_module("src.retrieval.search_documents")
 
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(
         retrieval_module,
         "retrieve_reranked_chunks",
@@ -157,7 +157,7 @@ def test_answer_rejects_foreign_board_evidence(monkeypatch) -> None:
     retrieval_module = import_module("src.retrieval.search_documents")
 
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-deepseek-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     monkeypatch.setattr(
         retrieval_module,
         "retrieve_reranked_chunks",
@@ -175,7 +175,7 @@ def test_answer_reports_missing_provider_key_only_when_evidence_exists(
 ) -> None:
     retrieval_module = import_module("src.retrieval.search_documents")
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(
         retrieval_module,
         "retrieve_reranked_chunks",
@@ -185,7 +185,7 @@ def test_answer_reports_missing_provider_key_only_when_evidence_exists(
     with TestClient(create_app()) as client:
         response = _post(client)
     assert response.status_code == 503
-    assert response.json() == {"detail": "DeepSeek API key is not configured"}
+    assert response.json() == {"detail": "AI model is not configured"}
 
 
 def test_answer_requires_service_key_and_valid_request(monkeypatch) -> None:

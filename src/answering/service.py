@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from time import perf_counter
 from uuid import UUID
 
@@ -14,6 +13,9 @@ from src.answering.answer import (
 )
 from src.answering.schemas import AnswerResult, GroundedPrompt
 from src.persistence.errors import DatabaseConnectionError
+from src.providers.llm.adapters import SessionAnswerClient
+from src.providers.llm.contracts import LlmConfigurationError
+from src.providers.llm.factory import create_llm_session
 from src.retrieval.schemas import RerankedChunk
 
 logger = logging.getLogger("uvicorn.error").getChild("nexora.generation")
@@ -31,12 +33,10 @@ class AnswerGenerationError(RuntimeError):
     """The grounding pipeline failed outside of the provider call."""
 
 
-class _LazyDeepSeekClient:
+class _LazyGeminiClient:
     def complete(self, prompt: GroundedPrompt) -> dict[str, object]:
-        from src.providers.deepseek.client import DeepSeekAnswerClient
-
-        with DeepSeekAnswerClient() as client:
-            return client.complete(prompt)
+        # answer_with_sources checks scope/context before invoking this boundary.
+        return SessionAnswerClient(create_llm_session()).complete(prompt)
 
 
 def _retrieve_evidence(
@@ -67,15 +67,16 @@ def answer_question(
         (perf_counter() - started) * 1000,
         len(evidence),
     )
-    if evidence and not os.environ.get("DEEPSEEK_API_KEY", "").strip():
-        raise AnswerConfigurationError("DeepSeek API key is not configured")
-
     started = perf_counter()
     try:
         result = answer_with_sources(
-            question, board_id, evidence, client=_LazyDeepSeekClient()
+            question, board_id, evidence, client=_LazyGeminiClient()
         )
-    except (EvidenceScopeError, AnswerProviderError):
+    except AnswerProviderError as exc:
+        if isinstance(exc.__cause__, LlmConfigurationError):
+            raise AnswerConfigurationError("AI model is not configured") from None
+        raise
+    except EvidenceScopeError:
         raise
     except Exception as exc:
         raise AnswerGenerationError("Answer generation failed") from exc

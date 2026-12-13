@@ -57,7 +57,8 @@ For document queries:
 
 General constraints:
 - Do not wrap status, list names, priority, or other text in square brackets.
-- Use plain text with labels like [S1] and [C1] as the only square-bracket expressions.
+- Use Markdown headings, bullets, bold text or tables when they improve readability.
+- Keep [S1] and [C1] source labels unchanged as the only square-bracket expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
 - Never invent source labels, document IDs, card IDs or page numbers."""
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")

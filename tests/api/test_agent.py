@@ -136,18 +136,18 @@ def test_agent_chat_insufficient_evidence(monkeypatch):
     assert data["citations"] == []
 
 
-def test_agent_chat_returns_503_when_groq_not_configured(monkeypatch):
+def test_agent_chat_returns_503_when_model_not_configured(monkeypatch):
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
 
     with patch(
         "src.api.agent.chat_with_agent",
-        side_effect=AgentModelConfigurationError("GROQ_API_KEY missing"),
+        side_effect=AgentModelConfigurationError("GEMINI_API_KEY missing"),
     ):
         with TestClient(create_app()) as client:
             res = _post(client)
 
     assert res.status_code == 503
-    assert "Groq agent model is not configured" in res.json()["detail"]
+    assert "AI model is not configured" in res.json()["detail"]
 
 
 def test_agent_chat_returns_503_when_db_unavailable(monkeypatch):

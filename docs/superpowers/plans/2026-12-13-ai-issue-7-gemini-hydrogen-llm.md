@@ -43,16 +43,16 @@ Không triển khai theo chỉ thị v0.5. Không xóa adapter legacy/private en
 - [x] Run targeted GREEN + full regression; Ruff/format/lock/diff và audit môi trường, so với baseline. Ghi số test thay đổi do policy cũ được thay thế, không giả là tests mới chỉ cộng thêm.
 - [x] Viết evidence điều chỉnh; review độc lập source/tests/docs, sửa blockers, commit `refactor(llm): remove fallback and use Gemini only`. Dừng sau phần này.
 
-### Task 4: Nối Gemini vào RAG/Agent — PENDING
+### Task 4: Nối Gemini vào RAG/Agent — COMPLETE (local commit)
 
 **Files:** create llm/factory.py, llm/adapters.py; modify agent/service.py, answering/service.py, runner/system prompt/API error wording tối thiểu; service/API/reference tests.
 
-- [ ] RED: Gemini-only factory, missing/whitespace key config; legacy keys không thay thế; alternate model rejected. No network at import/health, no-evidence RAG no LLM call kể cả thiếu key.
-- [ ] RED: SessionModel/SessionAnswerClient giữ existing injection/contracts; một budget/session qua runner, references/source IDs/call IDs và Board isolation không đổi.
-- [ ] RED: Gemini429/5xx/transport/incomplete/timeout giữ public error contracts, không fallback/refusal/no-evidence giả. Controlled unavailable copy không chứa key/native response.
-- [ ] RED: Markdown/ngôn ngữ prompt, labels [S1]/[C1], unknown refs/UUID/foreign Board còn bị validators từ chối; không snapshot toàn text model.
-- [ ] Implement Gemini env factory và bridges. Tạo RAG session sau retrieval, Agent session quanh run; giữ5/3/1/40s, output2048/4096, existing JSON validation/correction và Board-provider precedence. Default paths không chọn Groq/DeepSeek; legacy public adapters/injection vẫn chạy tests cũ.
-- [ ] Chạy targeted API/agent/answering/provider tests, full regression, Ruff/format/lock/diff/audit; evidence và review trước commit `feat(llm): switch RAG and Agent to Gemini only`.
+- [x] RED: Gemini-only factory, missing/whitespace key config; legacy keys không thay thế; alternate model rejected. No network at import/health, no-evidence RAG no LLM call kể cả thiếu key.
+- [x] RED: SessionModel/SessionAnswerClient giữ existing injection/contracts; một budget/session qua runner, references/source IDs/call IDs và Board isolation không đổi.
+- [x] RED: Gemini429/5xx/transport/incomplete/timeout giữ public error contracts, không fallback/refusal/no-evidence giả. Controlled unavailable copy không chứa key/native response.
+- [x] RED: Markdown/ngôn ngữ prompt, labels [S1]/[C1], unknown refs/UUID/foreign Board còn bị validators từ chối; không snapshot toàn text model.
+- [x] Implement Gemini env factory và bridges. Tạo RAG session sau retrieval, Agent session quanh run; giữ5/3/1/40s, output2048/4096, existing JSON validation/correction và Board-provider precedence. Default paths không chọn Groq/DeepSeek; legacy public adapters/injection vẫn chạy tests cũ.
+- [x] Chạy targeted API/agent/answering/provider tests, full regression, Ruff/format/lock/diff/audit; evidence và review trước commit `feat(llm): switch RAG and Agent to Gemini only`.
 
 ### Task 5: Smoke thật, tài liệu và bàn giao — PENDING
 
