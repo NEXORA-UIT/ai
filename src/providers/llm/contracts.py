@@ -6,8 +6,7 @@ from typing import Literal, Protocol
 
 from src.agent.runner import Message, ModelReply
 
-ProviderName = Literal["gemini", "groq", "deepseek"]
-PROVIDER_ORDER: tuple[ProviderName, ...] = ("gemini", "groq", "deepseek")
+ProviderName = Literal["gemini"]
 
 
 @dataclass(frozen=True)
@@ -49,7 +48,7 @@ class ProviderFactory:
     create: Callable[[], AsyncLlmProvider] = field(repr=False)
 
     def __post_init__(self) -> None:
-        if self.name not in PROVIDER_ORDER or not callable(self.create):
+        if self.name != "gemini" or not callable(self.create):
             raise ValueError("Invalid LLM provider factory")
 
 
@@ -59,10 +58,6 @@ class LlmHttpError(RuntimeError):
             raise ValueError("Invalid provider HTTP status")
         self.status_code = status_code
         super().__init__(f"LLM provider returned HTTP {status_code}")
-
-    @property
-    def retryable(self) -> bool:
-        return self.status_code == 429 or 500 <= self.status_code <= 599
 
 
 class LlmConfigurationError(RuntimeError):

@@ -1,13 +1,11 @@
-"""Synchronous facade over cancellable, forward-only request-local attempts."""
+"""Gemini-only synchronous facade over cancellable request-local attempts."""
 
 import asyncio
-from collections.abc import Sequence
 from threading import Lock
 
 from src.agent.runner import ModelIncompleteError, ModelReply
 from src.providers.llm.budget import LlmBudget
 from src.providers.llm.contracts import (
-    PROVIDER_ORDER,
     AsyncLlmProvider,
     LlmBudgetExceeded,
     LlmConfigurationError,
@@ -21,17 +19,11 @@ from src.providers.llm.contracts import (
 
 
 class RequestLlmSession:
-    def __init__(
-        self, factories: Sequence[ProviderFactory], *, budget: LlmBudget
-    ) -> None:
-        names = [factory.name for factory in factories]
-        if len(names) != len(set(names)):
-            raise ValueError("A provider may appear only once per session")
-        self._factories = tuple(
-            sorted(factories, key=lambda factory: PROVIDER_ORDER.index(factory.name))
-        )
+    def __init__(self, factory: ProviderFactory | None, *, budget: LlmBudget) -> None:
+        if factory is not None and not isinstance(factory, ProviderFactory):
+            raise TypeError("Expected one Gemini factory or None")
+        self._factory = factory
         self._budget = budget
-        self._cursor = 0
         self._provider: AsyncLlmProvider | None = None
         self._failed = False
         self._gate = Lock()
@@ -52,7 +44,7 @@ class RequestLlmSession:
                 raise LlmBudgetExceeded()
             if self._failed:
                 raise LlmUnavailableError()
-            if not self._factories:
+            if self._factory is None:
                 raise LlmConfigurationError("missing_credentials")
             return asyncio.run(self._complete(request))
         except BaseException:
@@ -64,7 +56,8 @@ class RequestLlmSession:
     def _selected_provider(self) -> AsyncLlmProvider:
         if self._provider is None:
             try:
-                provider = self._factories[self._cursor].create()
+                assert self._factory is not None
+                provider = self._factory.create()
             except LlmConfigurationError:
                 raise
             except Exception:
@@ -75,52 +68,45 @@ class RequestLlmSession:
         return self._provider
 
     async def _complete(self, request: LlmRequest) -> ModelReply:
-        while self._cursor < len(self._factories):
-            allowance = self._budget.remaining_seconds()
-            if allowance <= 0:
+        allowance = self._budget.remaining_seconds()
+        if allowance <= 0:
+            raise LlmBudgetExceeded()
+        started = self._budget.clock()
+        try:
+            provider = self._selected_provider()
+            remaining = allowance - (self._budget.clock() - started)
+            if remaining <= 0:
                 raise LlmBudgetExceeded()
-            started = self._budget.clock()
+            deadline = asyncio.timeout(remaining)
             try:
-                provider = self._selected_provider()
-                remaining = allowance - (self._budget.clock() - started)
-                if remaining <= 0:
-                    raise LlmBudgetExceeded()
-                deadline = asyncio.timeout(remaining)
-                try:
-                    async with deadline:
-                        reply = await provider.generate(
-                            request, timeout_seconds=remaining
-                        )
-                except TimeoutError:
-                    if deadline.expired():
-                        raise LlmBudgetExceeded() from None
-                    raise TimeoutError("LLM provider timed out") from None
-                if deadline.expired() or self._budget.clock() - started >= allowance:
-                    raise LlmBudgetExceeded()
-                if not isinstance(reply, ModelReply):
-                    raise LlmProtocolError()
-                return reply
-            except LlmHttpError as exc:
-                if self._budget.clock() - started >= allowance:
-                    raise LlmBudgetExceeded() from None
-                if not exc.retryable:
-                    raise
-                self._cursor += 1
-                self._provider = None
-            except (
-                LlmBudgetExceeded,
-                LlmConfigurationError,
-                LlmProtocolError,
-                LlmTransportError,
-                LlmUnavailableError,
-            ):
-                raise
+                async with deadline:
+                    reply = await provider.generate(request, timeout_seconds=remaining)
             except TimeoutError:
+                if deadline.expired():
+                    raise LlmBudgetExceeded() from None
                 raise TimeoutError("LLM provider timed out") from None
-            except ModelIncompleteError:
-                raise ModelIncompleteError("provider_incomplete") from None
-            except Exception:
-                raise LlmUnavailableError() from None
-            finally:
-                self._budget.charge(max(0.0, self._budget.clock() - started))
-        raise LlmUnavailableError()
+            if deadline.expired() or self._budget.clock() - started >= allowance:
+                raise LlmBudgetExceeded()
+            if not isinstance(reply, ModelReply):
+                raise LlmProtocolError()
+            return reply
+        except LlmHttpError:
+            if self._budget.clock() - started >= allowance:
+                raise LlmBudgetExceeded() from None
+            raise
+        except (
+            LlmBudgetExceeded,
+            LlmConfigurationError,
+            LlmProtocolError,
+            LlmTransportError,
+            LlmUnavailableError,
+        ):
+            raise
+        except TimeoutError:
+            raise TimeoutError("LLM provider timed out") from None
+        except ModelIncompleteError:
+            raise ModelIncompleteError("provider_incomplete") from None
+        except Exception:
+            raise LlmUnavailableError() from None
+        finally:
+            self._budget.charge(max(0.0, self._budget.clock() - started))

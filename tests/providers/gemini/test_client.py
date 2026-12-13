@@ -97,7 +97,7 @@ class Wire:
 
 def complete(wire, request=None, budget=30):
     return RequestLlmSession(
-        [ProviderFactory("gemini", wire.provider)], budget=LlmBudget(budget)
+        ProviderFactory("gemini", wire.provider), budget=LlmBudget(budget)
     ).complete(request or agent())
 
 
@@ -195,7 +195,7 @@ def test_thoughts_hidden_and_native_signature_replayed_only_for_gemini():
     wire = Wire(response(parts), response())
     provider = wire.provider()
     session = RequestLlmSession(
-        [ProviderFactory("gemini", lambda: provider)], budget=LlmBudget()
+        ProviderFactory("gemini", lambda: provider), budget=LlmBudget()
     )
     first = session.complete(agent())
     assert "private reasoning" not in first.text
@@ -386,7 +386,7 @@ def test_missing_native_call_id_does_not_modify_signed_parts():
     wire = Wire(response(parts), response())
     provider = wire.provider()
     active = RequestLlmSession(
-        [ProviderFactory("gemini", lambda: provider)], budget=LlmBudget()
+        ProviderFactory("gemini", lambda: provider), budget=LlmBudget()
     )
     reply = active.complete(agent())
     call = reply.tool_calls[0]
