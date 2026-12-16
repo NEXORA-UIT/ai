@@ -44,8 +44,8 @@
   - `src/persistence/errors.py`: thêm `class DocumentDeletedError(StorageError): pass`.
   - `src/ingestion/exceptions.py`: thêm `PageLimitExceededError(FileValidationError)` và `TextLimitExceededError(FileValidationError)`.
   - `src/ingestion/extraction/file_validator.py`: đổi `DEFAULT_MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024`.
-  - `src/ingestion/config.py`: khai báo `DEFAULT_MAX_DOCUMENT_PAGES = 50`, `DEFAULT_MAX_EXTRACTED_CHARS = 100_000`.
-  - `src/ingestion/pipeline.py`: trong `extract_and_clean`, kiểm tra `extraction.page_count is not None and extraction.page_count > max_pages` -> raise `PageLimitExceededError(...)`, và sau `clean_document(extraction)` kiểm tra `len(cleaned.cleaned_text) > max_extracted_chars` -> raise `TextLimitExceededError(...)`.
+  - `src/ingestion/config.py`: khai báo `DEFAULT_MAX_DOCUMENT_PAGES = 50`, `DEFAULT_MAX_EXTRACTED_CHARS = 100_000`, `REINDEX_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024`.
+  - `src/ingestion/pipeline.py` & `src/ingestion/reindex.py`: trong `extract_and_clean(..., max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES, max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS)`, kiểm tra giới hạn khi giá trị khác `None`; CLI `reindex_board` truyền `max_pages=None, max_extracted_chars=None, max_file_size_bytes=REINDEX_MAX_FILE_SIZE_BYTES` để không khóa dữ liệu lịch sử cũ.
 
 - [ ] **Step 4: Chạy pytest xác nhận GREEN & commit**
   ```powershell
@@ -103,8 +103,9 @@
   - Test `claim_or_create_document(..., processing_generation=gen_uuid)`:
     - Ghi `processing_generation` vào SQL `INSERT`/`UPDATE`.
     - Nếu row hiện tại có `deleted_at IS NOT NULL` -> raise `DocumentDeletedError`.
-    - Nếu `reclaim=False` và đang `PROCESSING` -> raise `DocumentProcessingConflictError`.
-    - Nếu `reclaim=True` -> cập nhật `processing_generation = gen_uuid` và cấp `processing_token` mới.
+    - Nếu `reclaim=False`, đang `PROCESSING`, và `processing_generation` trùng với giá trị DB (hoặc không truyền) -> raise `DocumentProcessingConflictError`.
+    - Nếu `reclaim=True` **HOẶC** `processing_generation` khác giá trị hiện tại trong DB -> cập nhật `processing_generation = gen_uuid` và cấp `processing_token` mới.
+    - Catch `psycopg.errors.ForeignKeyViolation` trong `claim_or_create_document` -> raise `StorageValidationError("Referenced board or user does not exist")` (tránh trả `503`).
   - Test `save_embedded_document(..., expected_generation=gen_uuid)` & `mark_document_failed(..., expected_generation=gen_uuid)`:
     - Nếu `documents.processing_generation` trong DB đã đổi sang UUID khác -> raise `ProcessingOwnershipLostError` (hoặc return `False` ở `mark_document_failed`) và **không** xóa/ghi `document_chunks`.
     - Nếu `documents.deleted_at IS NOT NULL` -> raise `ProcessingOwnershipLostError` / return `False`.
@@ -142,8 +143,8 @@
 
 - [ ] **Step 1: Viết failing API tests trong `tests/api/test_documents.py`**
   - `POST /v1/documents`:
-    - Không truyền `document_id` (standalone): vẫn tự sinh UUID, xóa file tạm sau xong (`not list(tmp_path.rglob("*"))`).
-    - Truyền `document_id`, `processing_generation`, `storage_key="boards/b1/doc.pdf"`, `reclaim=True`: trả `201` với `document_id`, `processing_generation`, `status="READY"`, `chunk_count`, `total_tokens`; giữ `storage_key`; xóa file tạm kể cả khi ingestion raise lỗi!
+    - Không truyền `document_id` / `storage_key` (standalone): giữ file ở `AI_UPLOAD_DIRECTORY`, trả 5 field (`document_id`, `status="READY"`, `chunk_count`, `total_tokens`, `processing_generation=None`).
+    - Truyền `document_id`, `processing_generation`, `storage_key="boards/b1/doc.pdf"`: trả `201` đủ 5 field, giữ `storage_key` ở DB, và **xóa file tạm `staged` trong `finally`** kể cả khi ingestion lỗi!
     - Guardrails HTTP codes: `>15 MB` -> `413`; PDF/DOCX `>50` trang -> `422`; TXT/MD `>100k` chars -> `422`; `DocumentDeletedError` -> `404`; `BoardMismatchError` -> `404`; `ProcessingOwnershipLostError` -> `409`.
   - `GET /v1/documents?board_id=...`:
     - Bearer auth `401` khi thiếu token; `422` khi thiếu/sai UUID `board_id`; `200` trả `documents` kèm `error_message` cho file `FAILED` và **không** chứa `storage_key`/`processing_token`; vẫn chạy kể cả khi Board có tài liệu BGE cũ.
@@ -162,7 +163,7 @@
     - Cập nhật `DocumentUploadResponse` (+ `processing_generation: UUID | None = None`).
     - Thêm `DocumentSummaryResponse`, `DocumentListResponse`, `DocumentChunkPreviewResponse`, `DocumentChunksResponse`, `DocumentDeleteResponse`.
   - `src/api/documents.py`:
-    - `_upload_document` nhận thêm optional form fields (`document_id`, `processing_generation`, `storage_key`, `reclaim`), dọn `staged` trong `finally: staged.unlink(missing_ok=True)`.
+    - `_upload_document` nhận thêm optional form fields (`document_id`, `processing_generation`, `storage_key`, `reclaim`); khi `storage_key` được cung cấp thì luôn dọn `staged` trong `finally: staged.unlink(missing_ok=True)`.
     - Map chính xác `PageLimitExceededError` / `TextLimitExceededError` -> `422`, `DocumentDeletedError` / `BoardMismatchError` -> `404`, `ProcessingOwnershipLostError` -> `409`.
     - Gắn `board_kb_session(board_id, mode="lifecycle")` trên `POST` (hoặc khi có `document_id`/`reclaim`) và `DELETE`.
     - Triển khai `list_documents`, `get_document_chunks`, `delete_document` dùng `Depends(require_service_key)`.

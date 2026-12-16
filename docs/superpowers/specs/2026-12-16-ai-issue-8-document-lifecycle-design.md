@@ -47,7 +47,8 @@ Giữ ranh giới sạch giữa các tầng trong `ai/`:
     - Khi claim (`claim_or_create_document` dưới transaction ngắn + `FOR UPDATE`):
       - Nếu dòng đã tồn tại với `deleted_at IS NOT NULL` -> raise `DocumentDeletedError` -> HTTP `404` (`Document not found or has been deleted`).
       - Nếu `board_id` không khớp -> `BoardMismatchError` -> HTTP `409` / `404` (không tiết lộ metadata Board khác; trả `404 Document not found`).
-      - Nếu đang `PROCESSING` và `reclaim=False` (hoặc `processing_generation` truyền vào trùng thế hệ đang chạy mà không reclaim) -> `DocumentProcessingConflictError` -> HTTP `409`.
+      - Nếu đang `PROCESSING` với **cùng `processing_generation`** (hoặc không truyền `processing_generation`) và `reclaim=False` -> `DocumentProcessingConflictError` -> HTTP `409`. Ngược lại, nếu truyền `reclaim=True` **HOẶC** truyền `processing_generation` mới khác với giá trị hiện tại trong DB -> cho phép reclaim hợp lệ.
+      - Lỗi `ForeignKeyViolation` (`board_id` hoặc `uploaded_by` không tồn tại trong DB) -> map sang `422` (`Referenced board or user not found`), không trả `503`.
       - Cập nhật `status = 'PROCESSING'::"DocumentStatus"`, `processing_token = new_token`, `processing_generation = supplied_generation (hoặc giữ/sinh mới nếu cần)`, `file_name`, `storage_key` (giữ `storage_key` truyền vào nếu có), `mime_type`, `file_size`, `checksum`, `updated_at = CURRENT_TIMESTAMP`.
   - **Conditional Persist (`save_embedded_document` & `mark_document_failed`):**
     - Trước khi thay `document_chunks` và chuyển sang `READY` (hoặc `FAILED`), khóa dòng `FOR UPDATE` và kiểm tra:
@@ -57,13 +58,15 @@ Giữ ranh giới sạch giữa các tầng trong `ai/`:
       4. Nếu claim có `processing_generation` thì `documents.processing_generation == processing_generation`
     - Nếu bất kỳ điều kiện nào không khớp -> raise `ProcessingOwnershipLostError` (HTTP `409`), tuyệt đối **không** ghi đè retry mới hơn hoặc làm sống lại tài liệu đã xóa.
 - **Dọn file tạm:**
-  - `upload_document` phải luôn xóa file tạm `staged` trong khối `finally` bất kể thành công hay lỗi, vì Backend giữ file nhị phân gốc trên `attachmentStorage` (R2/FS).
+  - Khi caller truyền `storage_key` (Backend `be#10` giữ binary gốc trên R2/FS), `upload_document` phải luôn xóa file tạm `staged` trong khối `finally` bất kể thành công hay lỗi.
+  - Khi không truyền `storage_key` (chế độ Swagger standalone), giữ file ở `AI_UPLOAD_DIRECTORY` (ứng với `local://...`) để CLI `reindex_board` vẫn đọc được file gốc nếu cần.
 - **Guardrails Kích thước & Nội dung:**
   - `DEFAULT_MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024` (15 MB) -> vượt mức trả `413 Content Too Large`.
   - Định dạng ngoài `.pdf`, `.docx`, `.txt`, `.md` hoặc sai magic bytes / NUL bytes -> `415 Unsupported Media Type`.
   - PDF/DOCX có `page_count > 50` (từ Tika metadata) -> `PageLimitExceededError` (kế thừa `FileValidationError`) -> `422 Unprocessable Content`.
   - Text sau làm sạch (`cleaned_text`) vượt `100_000` ký tự (`DEFAULT_MAX_EXTRACTED_CHARS = 100_000`) -> `TextLimitExceededError` (kế thừa `FileValidationError`) -> `422 Unprocessable Content`.
   - Khi bất kỳ lỗi extraction/cleaning/embedding nào xảy ra sau bước claim, `pipeline.py` gọi `mark_document_failed(...)` ghi an toàn `status = 'FAILED'` và `metadata.error_message` (nếu row còn thuộc quyền sở hữu của `(token, processing_generation)` và chưa xóa).
+  - CLI `reindex_board` truyền `max_pages=None, max_extracted_chars=None` (và `max_file_size_bytes=REINDEX_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024`) để không chặn tái lập chỉ mục các tài liệu lịch sử đã nằm sẵn trong DB.
 - **Response (`201 Created`):**
   `{ document_id, status: "READY", chunk_count, total_tokens, processing_generation }`.
 
