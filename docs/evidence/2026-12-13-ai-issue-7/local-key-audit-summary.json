@@ -1,0 +1,7 @@
+{
+  "audit_exit_code": 1,
+  "total_advisories": 30,
+  "new_advisories_since_task5": [],
+  "dependencies_changed": false,
+  "baseline_details": "task1-dependency-audit.json"
+}

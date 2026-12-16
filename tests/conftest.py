@@ -37,7 +37,10 @@ def unit_board_index_database(request, monkeypatch):
         "answering",
         "retrieval",
         "evaluation",
-    } or relative.parts[:2] == ("ingestion", "workflow")
+    } or relative.parts[:2] in {
+        ("ingestion", "workflow"),
+        ("providers", "llm"),
+    }
     if not unit_group or request.node.get_closest_marker("database"):
         return
     from src.persistence import board_index

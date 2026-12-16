@@ -1,0 +1,139 @@
+{
+  "scope": "real Google with synthetic source/card fixtures; production diagnostic hooks, no diagnostic transport replacement",
+  "pytest_exit_code": 0,
+  "cloud_reports": {
+    "test_live_agent_card_tool_and_verified_reference": {
+      "test": "test_live_agent_card_tool_and_verified_reference",
+      "status": "passed",
+      "sdk": "2.34.0",
+      "requested_model": "gemini-4-hydrogen",
+      "thinking_level": "MEDIUM",
+      "llm_budget_seconds": 30,
+      "data": "synthetic fixtures; no live Backend/DB",
+      "attempts": [
+        {
+          "requested_model": "gemini-4-hydrogen",
+          "returned_model": "gemini-4-hydrogen",
+          "finish_reasons": [
+            "FinishReason.STOP"
+          ],
+          "elapsed_seconds": 12.016
+        },
+        {
+          "requested_model": "gemini-4-hydrogen",
+          "returned_model": "gemini-4-hydrogen",
+          "finish_reasons": [
+            "FinishReason.STOP"
+          ],
+          "elapsed_seconds": 2.421
+        }
+      ],
+      "runner_status": "answered",
+      "reason_code": "answered",
+      "board_tool_calls": [
+        "cards"
+      ],
+      "card_reference_count": 1,
+      "elapsed_seconds": 14.578
+    },
+    "test_live_rag_verified_synthetic_sources": {
+      "test": "test_live_rag_verified_synthetic_sources",
+      "status": "passed",
+      "sdk": "2.34.0",
+      "requested_model": "gemini-4-hydrogen",
+      "thinking_level": "MEDIUM",
+      "llm_budget_seconds": 30,
+      "data": "synthetic fixtures; no live Backend/DB",
+      "attempts": [
+        {
+          "requested_model": "gemini-4-hydrogen",
+          "returned_model": "gemini-4-hydrogen",
+          "finish_reasons": [
+            "FinishReason.STOP"
+          ],
+          "elapsed_seconds": 4.703
+        }
+      ],
+      "refused": false,
+      "citation_count": 1,
+      "elapsed_seconds": 4.985
+    }
+  },
+  "diagnostic_summaries": [
+    {
+      "attempt_id": "ae1ddb9b1f1e400e832b3783f9164b8b",
+      "kind": "rag",
+      "model": "gemini-4-hydrogen",
+      "thinking": "MEDIUM",
+      "timeout_ms": 30000,
+      "elapsed_ms": 4969.0,
+      "outcome": "success",
+      "http_status": 200,
+      "failure_stage": null,
+      "last_network_phase": "read_body",
+      "phase_ms": {
+        "serialize": 31.0,
+        "client_setup": 235.0,
+        "connect": 188.0,
+        "tls": 140.0,
+        "send_headers": 0.0,
+        "send_body": 0.0,
+        "wait_headers": 4313.0,
+        "read_body": 0.0,
+        "generate": 4703.0,
+        "parse": 0.0,
+        "cleanup": 0.0
+      }
+    },
+    {
+      "attempt_id": "7ffaebb0d6454aa684a43779874fc6ff",
+      "kind": "agent",
+      "model": "gemini-4-hydrogen",
+      "thinking": "MEDIUM",
+      "timeout_ms": 30000,
+      "elapsed_ms": 12094.0,
+      "outcome": "success",
+      "http_status": 200,
+      "failure_stage": null,
+      "last_network_phase": "read_body",
+      "phase_ms": {
+        "serialize": 32.0,
+        "client_setup": 46.0,
+        "connect": 47.0,
+        "tls": 78.0,
+        "send_headers": 0.0,
+        "send_body": 0.0,
+        "wait_headers": 11875.0,
+        "read_body": 0.0,
+        "generate": 12016.0,
+        "parse": 0.0,
+        "cleanup": 0.0
+      }
+    },
+    {
+      "attempt_id": "d957ff15b1bc438c91467e5ed64f91b9",
+      "kind": "agent",
+      "model": "gemini-4-hydrogen",
+      "thinking": "MEDIUM",
+      "timeout_ms": 17906,
+      "elapsed_ms": 2484.0,
+      "outcome": "success",
+      "http_status": 200,
+      "failure_stage": null,
+      "last_network_phase": "read_body",
+      "phase_ms": {
+        "serialize": 16.0,
+        "client_setup": 47.0,
+        "connect": 109.0,
+        "tls": 78.0,
+        "send_headers": 0.0,
+        "send_body": 0.0,
+        "wait_headers": 2234.0,
+        "read_body": 0.0,
+        "generate": 2421.0,
+        "parse": 0.0,
+        "cleanup": 0.0
+      }
+    }
+  ]
+}

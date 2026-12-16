@@ -19,7 +19,6 @@ from src.agent.board_tools import (
     validate_search_cards_args,
     validate_summary_args,
 )
-from src.agent.groq_model import GroqResponsesModel
 from src.agent.retriever import HybridSearchRetriever
 from src.agent.runner import (
     Limits,
@@ -32,13 +31,16 @@ from src.agent.runner import (
 from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
 from src.agent.tools import TOOL_NAME, check_board_scope, tool_schema, validate_query
 from src.persistence.board_index import board_kb_operation
+from src.providers.llm.adapters import SessionModel
+from src.providers.llm.contracts import LlmConfigurationError
+from src.providers.llm.factory import create_llm_session
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
 
 
 class AgentModelConfigurationError(RuntimeError):
-    """Raised when Groq model credentials or configuration are absent."""
+    """Raised when the AI model credentials or configuration are absent."""
 
 
 def build_default_tool_registry(
@@ -188,34 +190,24 @@ def chat_with_agent(
                 board_provider=active_board_provider,
             )
 
-        if model is not None:
-            return run(
-                question=question.strip(),
-                context=context,
-                model=model,
-                retriever=active_retriever if active_registry is None else None,
-                tool_registry=active_registry,
-                limits=effective_limits,
-                clock=clock,
-            )
+        active_model = model
+        if active_model is None:
+            try:
+                active_model = SessionModel(create_llm_session(clock=clock))
+            except LlmConfigurationError:
+                raise AgentModelConfigurationError(
+                    "AI model is not configured"
+                ) from None
 
-        try:
-            active_model = GroqResponsesModel.from_env()
-        except (ValueError, TypeError) as exc:
-            raise AgentModelConfigurationError(
-                f"Groq agent model is not configured: {exc}"
-            ) from exc
-
-        with active_model:
-            return run(
-                question=question.strip(),
-                context=context,
-                model=active_model,
-                retriever=active_retriever if active_registry is None else None,
-                tool_registry=active_registry,
-                limits=effective_limits,
-                clock=clock,
-            )
+        return run(
+            question=question.strip(),
+            context=context,
+            model=active_model,
+            retriever=active_retriever if active_registry is None else None,
+            tool_registry=active_registry,
+            limits=effective_limits,
+            clock=clock,
+        )
     finally:
         if should_close_provider and hasattr(active_board_provider, "close"):
             active_board_provider.close()

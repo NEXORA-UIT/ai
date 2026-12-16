@@ -1,0 +1,56 @@
+{
+  "acceptance": "BLOCKED: both live happy paths timed out",
+  "test_exit_code": 1,
+  "key_source": "current worktree private .env; no credentials persisted here",
+  "rerun_reason": "user configured local key and requested cleanup before rerunning",
+  "model_metadata_diagnostic": {
+    "operation": "read-only model metadata GET",
+    "model_requested": "gemini-4-hydrogen",
+    "generation_requests": 0,
+    "http_status": 200,
+    "model_id_matches": true,
+    "generate_content_advertised": true,
+    "elapsed_seconds": 9.11
+  },
+  "reports": {
+    "test_live_agent_card_tool_and_verified_reference": {
+      "test": "test_live_agent_card_tool_and_verified_reference",
+      "status": "failed",
+      "sdk": "2.34.0",
+      "requested_model": "gemini-4-hydrogen",
+      "thinking_level": "MEDIUM",
+      "llm_budget_seconds": 30,
+      "data": "synthetic fixtures; no live Backend/DB",
+      "attempts": [
+        {
+          "requested_model": "gemini-4-hydrogen",
+          "error_type": "CancelledError",
+          "elapsed_seconds": 29.907
+        }
+      ],
+      "runner_status": "model_timeout",
+      "reason_code": "model_timeout",
+      "board_tool_calls": [],
+      "card_reference_count": 0,
+      "elapsed_seconds": 30.016
+    },
+    "test_live_rag_verified_synthetic_sources": {
+      "test": "test_live_rag_verified_synthetic_sources",
+      "status": "failed",
+      "sdk": "2.34.0",
+      "requested_model": "gemini-4-hydrogen",
+      "thinking_level": "MEDIUM",
+      "llm_budget_seconds": 30,
+      "data": "synthetic fixtures; no live Backend/DB",
+      "attempts": [
+        {
+          "requested_model": "gemini-4-hydrogen",
+          "error_type": "CancelledError",
+          "elapsed_seconds": 29.719
+        }
+      ],
+      "error_type": "AnswerProviderError",
+      "elapsed_seconds": 30.141
+    }
+  }
+}

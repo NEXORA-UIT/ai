@@ -1,0 +1,286 @@
+"""Single-attempt GenerateContent adapter; only the runner executes tools."""
+
+import json
+import math
+import os
+from collections.abc import Callable
+from uuid import uuid4
+
+import httpx
+from google import genai
+from google.genai import errors, types
+from pydantic import ValidationError
+
+from src.agent.runner import Message, ModelIncompleteError, ModelReply, ToolCall
+from src.providers.gemini.diagnostics import GeminiAttemptDiagnostics
+from src.providers.llm.contracts import (
+    LlmConfigurationError,
+    LlmHttpError,
+    LlmProtocolError,
+    LlmRequest,
+    LlmTransportError,
+)
+
+
+def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
+    contents = []
+    instructions = []
+    call_names: dict[str, str] = {}
+    native_ids: dict[str, str | None] = {}
+    for message in messages:
+        if message.role == "system":
+            instructions.append(message.content)
+            continue
+        if message.role == "assistant":
+            for call in message.tool_calls:
+                if call.call_id:
+                    call_names[call.call_id] = call.name
+            native = [
+                item["content"]
+                for item in message.provider_items
+                if item.get("provider") == "gemini" and "content" in item
+            ]
+            if native:
+                native_contents = [
+                    types.Content.model_validate(item) for item in native
+                ]
+                native_calls = [
+                    part.function_call
+                    for item in native_contents
+                    for part in item.parts or []
+                    if part.function_call is not None
+                ]
+                if len(native_calls) != len(message.tool_calls):
+                    raise LlmProtocolError()
+                for canonical, original in zip(
+                    message.tool_calls, native_calls, strict=True
+                ):
+                    if canonical.call_id:
+                        native_ids[canonical.call_id] = original.id or None
+                contents.extend(native_contents)
+                continue
+            parts = [types.Part(text=message.content)] if message.content else []
+            for call in message.tool_calls:
+                args = json.loads(call.arguments)
+                if not isinstance(args, dict):
+                    raise LlmProtocolError()
+                parts.append(
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            name=call.name,
+                            args=args,
+                            id=call.call_id,
+                        )
+                    )
+                )
+            contents.append(types.Content(role="model", parts=parts))
+        elif message.role == "tool":
+            name = call_names.get(message.tool_call_id or "")
+            if not name:
+                raise LlmProtocolError()
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                id=native_ids.get(
+                                    message.tool_call_id, message.tool_call_id
+                                ),
+                                name=name,
+                                response={"result": message.content},
+                            )
+                        )
+                    ],
+                )
+            )
+        elif message.role == "user":
+            contents.append(
+                types.Content(role="user", parts=[types.Part(text=message.content)])
+            )
+        else:
+            raise LlmProtocolError()
+    return contents, "\n\n".join(instructions)
+
+
+def _reply(response: types.GenerateContentResponse, *, kind: str) -> ModelReply:
+    candidates = response.candidates or []
+    if len(candidates) != 1:
+        raise LlmProtocolError()
+    candidate = candidates[0]
+    if candidate.finish_reason in ("MAX_TOKENS", "CONTINUATION"):
+        raise ModelIncompleteError("provider_incomplete")
+    if candidate.finish_reason != "STOP" or not candidate.content:
+        raise LlmProtocolError()
+    content = candidate.content.model_copy(deep=True)
+    texts = []
+    calls = []
+    for part in content.parts or []:
+        if part.thought:
+            continue
+        if part.function_call is not None:
+            call = part.function_call
+            if kind != "agent" or not call.name or not isinstance(call.args, dict):
+                raise LlmProtocolError()
+            # Correlate runner messages without modifying signed native parts.
+            call_id = call.id or f"gemini-{uuid4().hex}"
+            calls.append(
+                ToolCall(
+                    call_id,
+                    call.name,
+                    json.dumps(
+                        call.args,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ),
+                )
+            )
+        elif part.text is not None:
+            texts.append(part.text)
+        else:
+            raise LlmProtocolError()
+    text = "".join(texts)
+    if not text.strip() and not calls:
+        raise LlmProtocolError()
+    return ModelReply(
+        text,
+        tuple(calls),
+        (
+            {
+                "provider": "gemini",
+                "content": content.model_dump(mode="json", exclude_none=True),
+            },
+        ),
+    )
+
+
+class GeminiLlmProvider:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-4-hydrogen",
+        thinking_level: str = "medium",
+        client_factory: Callable | None = None,
+        diagnostics: bool | None = None,
+    ) -> None:
+        if (
+            not isinstance(api_key, str)
+            or not api_key.strip()
+            or not isinstance(model, str)
+            or model.strip() != "gemini-4-hydrogen"
+            or thinking_level not in ("low", "medium", "high", "xhigh")
+        ):
+            raise LlmConfigurationError("invalid_provider_config")
+        self._api_key = api_key.strip()
+        self._model = model.strip()
+        self._thinking_level = thinking_level.upper()
+        self._client_factory = client_factory or genai.Client
+        if diagnostics is not None and not isinstance(diagnostics, bool):
+            raise LlmConfigurationError("invalid_provider_config")
+        self._diagnostics = (
+            os.environ.get("GEMINI_DIAGNOSTICS") == "1"
+            if diagnostics is None
+            else diagnostics
+        )
+
+    async def generate(
+        self,
+        request: LlmRequest,
+        *,
+        timeout_seconds: float,
+    ) -> ModelReply:
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds < 0.001
+        ):
+            raise TimeoutError("LLM provider timed out")
+        with GeminiAttemptDiagnostics(
+            enabled=self._diagnostics,
+            kind=request.kind,
+            thinking=self._thinking_level,
+            timeout_seconds=timeout_seconds,
+        ) as diagnostic:
+            return await self._generate(
+                request, timeout_seconds=timeout_seconds, diagnostic=diagnostic
+            )
+
+    async def _generate(self, request, *, timeout_seconds, diagnostic):
+        try:
+            with diagnostic.phase("serialize"):
+                contents, instructions = _history(request.messages)
+                config = types.GenerateContentConfig(
+                    system_instruction=instructions or None,
+                    max_output_tokens=2048 if request.kind == "rag" else 4096,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=self._thinking_level
+                    ),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                        disable=True
+                    ),
+                    automatic_continuation=False,
+                )
+                if request.kind == "rag":
+                    config.response_mime_type = "application/json"
+                    config.response_json_schema = request.response_schema
+                elif request.tools:
+                    config.tools = [
+                        types.Tool(
+                            function_declarations=[
+                                types.FunctionDeclaration(
+                                    name=tool["name"],
+                                    description=tool.get("description"),
+                                    parameters_json_schema=tool.get("parameters"),
+                                )
+                                for tool in request.tools
+                            ]
+                        )
+                    ]
+        except (ValueError, KeyError, TypeError):
+            raise LlmProtocolError() from None
+
+        try:
+            with diagnostic.phase("client_setup"):
+                client = self._client_factory(
+                    api_key=self._api_key,
+                    vertexai=False,
+                    http_options=types.HttpOptions(
+                        timeout=int(timeout_seconds * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                        async_client_args=(
+                            {"event_hooks": diagnostic.http_hooks()}
+                            if self._diagnostics
+                            else None
+                        ),
+                    ),
+                )
+        except Exception:
+            raise LlmConfigurationError("invalid_provider_config") from None
+        try:
+            with diagnostic.phase("generate"):
+                response = await client.aio.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+            with diagnostic.phase("parse"):
+                return _reply(response, kind=request.kind)
+        except errors.APIError as exc:
+            if isinstance(exc.code, int) and 100 <= exc.code <= 599:
+                raise LlmHttpError(exc.code) from None
+            raise LlmProtocolError() from None
+        except httpx.TimeoutException:
+            raise TimeoutError("LLM provider timed out") from None
+        except httpx.HTTPError:
+            raise LlmTransportError() from None
+        except (ValidationError, ValueError, TypeError):
+            raise LlmProtocolError() from None
+        finally:
+            with diagnostic.phase("cleanup"):
+                try:
+                    await client.aio.aclose()
+                finally:
+                    client.close()

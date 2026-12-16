@@ -16,7 +16,9 @@ src/ingestion/                    Extract, clean, chunk, embed and persist
 src/embedding/                    Gemini document/query embeddings (1024/L2)
 src/retrieval/                    Board-scoped dense/BM25 and RRF top-k
 src/answering/                    Grounding, system prompt and citations
-src/providers/deepseek/           DeepSeek HTTP transport and answer client
+src/providers/gemini/             Default Gemini LLM adapter
+src/providers/llm/                Request budget and service bridges
+src/providers/deepseek/           Legacy DeepSeek adapter (not a fallback)
 src/persistence/                  PostgreSQL connections, probes, reads and writes
 scripts/db/                       Connectivity check and explicit per-board reindex
 scripts/ingestion/                Ingest, inspect, preview and launch local Tika
@@ -107,13 +109,38 @@ Each returned chunk includes document/chunk IDs, source locations, and RRF score
 
 The [RAG architecture](docs/architecture/rag-architecture.md) records the responsibilities of each service. The Swagger routes are an internal demo boundary: Express must authenticate callers and authorize Board access before passing a Board ID to AI. Production storage and database migrations remain owned by the backend.
 
+## Default RAG and Board Agent model
+
+The default LLM is `gemini-4-hydrogen` with medium thinking. Set server-side
+`GEMINI_API_KEY`; leave `GEMINI_CHAT_MODEL=gemini-4-hydrogen`. A different model
+is a configuration error. Groq/DeepSeek adapters remain for explicit legacy
+injection/tests and are not fallback providers.
+
+Each question has 30 seconds of cumulative active LLM time. Retrieval/tool time
+is separate; the Agent retains its existing 5 model calls, 3 tool calls,
+1 correction and 40-second outer limit. Gemini HTTP errors, including 429/5xx,
+stop the request; SDK retries and automatic tool execution/continuation are off.
+Missing configuration returns 503 when LLM evidence is needed. RAG provider
+failure returns 502; Agent keeps its model_error/model_timeout/model_incomplete
+response envelope with safe unavailable text. Missing evidence remains a refusal.
+
+See the [live smoke guide](docs/guides/testing.md#gemini-llm-smoke)
+and [integration handover](docs/handovers/2026-12-13-ai-issue-7-gemini-only.md).
+Live smoke is explicit opt-in, uses synthetic evidence and may incur API costs.
+Offline passing tests do not establish live model availability; inspect the
+[issue #7 evidence](docs/evidence/2026-12-13-ai-issue-7/README.md) for actual outcomes.
+
+For intermittent LLM latency, opt in to sanitized phase summaries with
+`GEMINI_DIAGNOSTICS=1`; default `0`. See the
+[diagnostic guide](docs/guides/testing.md#gemini-diagnostic-timing-logs).
+This does not increase the 30-second budget or enable retries/fallback.
+
 ## Cloud embedding and maintenance
 
 `gemini-embedding-001` is pinned to 1024 dimensions with local L2 normalization,
 RETRIEVAL_DOCUMENT/RETRIEVAL_QUERY task profiles and no embedding-model fallback.
 Chunking uses cl100k_base (512 content tokens, target overlap 64). PDF/DOCX use
-Apache Tika; TXT/MD use strict UTF-8 without a Tika request. Chat provider migration
-is tracked separately from this embedding issue.
+Apache Tika; TXT/MD use strict UTF-8 without a Tika request.
 
 Explicitly rebuild one board from its complete original-file export:
 

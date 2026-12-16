@@ -1,0 +1,13 @@
+{
+  "python": "3.12.14",
+  "packages": {
+    "google-genai": "2.34.0",
+    "httpx": "0.28.1",
+    "pytest": "9.2.0",
+    "ruff": "0.17.3"
+  },
+  "model_requested": "gemini-4-hydrogen",
+  "thinking_level": "MEDIUM",
+  "active_llm_budget_seconds": 30,
+  "external_data": "synthetic document/card fixtures only"
+}
