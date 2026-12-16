@@ -10,7 +10,7 @@ from src.ingestion.exceptions import (
     UnsupportedFileFormatError,
 )
 
-DEFAULT_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB, matching Nexora SRS limit
+DEFAULT_MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB synchronous upload cap
 FILE_HEADER_BYTES_TO_READ = 16
 
 SUPPORTED_MIME_TYPES = {

@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from src.embedding.runtime import get_default_embedder
+from src.ingestion.config import REINDEX_MAX_FILE_SIZE_BYTES
 from src.ingestion.extraction.file_validator import validate_file
 from src.ingestion.pipeline import ingest_file_to_storage
 from src.persistence.board_index import board_kb_session
@@ -44,7 +45,9 @@ def _preflight(manifest: Path, documents: list[OriginalDocument]) -> dict[str, P
         if set(paths) != {document.id for document in documents}:
             raise ValueError
         for document in documents:
-            path, mime, size = validate_file(paths[document.id])
+            path, mime, size = validate_file(
+                paths[document.id], max_size_bytes=REINDEX_MAX_FILE_SIZE_BYTES
+            )
             with path.open("rb") as source:
                 checksum = hashlib.file_digest(source, "sha256").hexdigest()
             if (path.name, mime, size, checksum) != (
@@ -116,6 +119,9 @@ def reindex_board(
                     reclaim=True,
                     embedder=embedder,
                     source_metadata=document,
+                    max_file_size_bytes=REINDEX_MAX_FILE_SIZE_BYTES,
+                    max_pages=None,
+                    max_extracted_chars=None,
                 )
             except Exception:
                 return ReindexSummary(board_id, len(documents), succeeded, document.id)
