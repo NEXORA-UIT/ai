@@ -16,6 +16,7 @@ class EvidenceChunk:
     chunk_id: str
     content: str
     page_number: int | None = None
+    file_name: str | None = None
 
 
 class Retriever(Protocol):

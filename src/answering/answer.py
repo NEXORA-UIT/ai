@@ -8,6 +8,7 @@ from uuid import UUID
 from src.answering.config import DEFAULT_CONTEXT_CHAR_LIMIT
 from src.answering.context import build_grounded_prompt
 from src.answering.schemas import AnswerClient, AnswerResult, Citation
+from src.documents.citations import build_citation_snippet
 from src.retrieval.schemas import RerankedChunk
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
@@ -51,6 +52,7 @@ def _citation_for(chunk: RerankedChunk) -> Citation:
         page_number=source.page_number,
         start_offset=source.start_offset,
         end_offset=source.end_offset,
+        snippet=build_citation_snippet(source.content),
     )
 
 
@@ -73,9 +75,7 @@ def _validated_result(
     if any(chunk_id not in sources_by_id for chunk_id in unique_ids):
         return _refusal()
 
-    citations = tuple(
-        _citation_for(sources_by_id[chunk_id]) for chunk_id in unique_ids
-    )
+    citations = tuple(_citation_for(sources_by_id[chunk_id]) for chunk_id in unique_ids)
     return AnswerResult(text=answer.strip(), citations=citations, refused=False)
 
 
@@ -99,9 +99,7 @@ def answer_with_sources(
         except (TypeError, ValueError, AttributeError) as exc:
             raise EvidenceScopeError("evidence has an invalid Board ID") from exc
         if source_board != board_uuid:
-            raise EvidenceScopeError(
-                "supplied evidence belongs to a different Board"
-            )
+            raise EvidenceScopeError("supplied evidence belongs to a different Board")
 
     if not chunks:
         return _refusal()

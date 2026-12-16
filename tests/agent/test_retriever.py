@@ -61,6 +61,7 @@ def test_hybrid_search_retriever_projects_to_evidence_chunks():
     assert chunk.board_id == BOARD_ID
     assert chunk.document_id == DOC_ID
     assert chunk.chunk_id == CHUNK_ID
+    assert chunk.file_name == "policy.pdf"
     assert chunk.content == "Project documentation content."
     assert chunk.page_number == 2
     # Verify internal ranking fields are not on EvidenceChunk

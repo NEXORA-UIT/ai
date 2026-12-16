@@ -26,6 +26,7 @@ from src.agent.tools import (
     tool_schema,
     validate_query,
 )
+from src.documents.citations import build_citation_snippet
 
 if TYPE_CHECKING:
     from src.agent.tool_registry import ToolRegistry
@@ -153,6 +154,19 @@ class Citation:
     document_id: str
     chunk_id: str
     page_number: int | None
+    file_name: str | None = None
+    snippet: str | None = None
+
+
+def _build_document_citation(label: str, chunk: EvidenceChunk) -> Citation:
+    return Citation(
+        f"[{label}]",
+        chunk.document_id,
+        chunk.chunk_id,
+        chunk.page_number,
+        file_name=chunk.file_name,
+        snippet=build_citation_snippet(chunk.content),
+    )
 
 
 @dataclass(frozen=True)
@@ -235,9 +249,7 @@ class _RequestEvidence:
             if self._context_chars + len(chunk.content) > self.limits.max_context_chars:
                 continue
             label = f"S{len(self.documents) + 1}"
-            self.documents[label] = Citation(
-                f"[{label}]", chunk.document_id, chunk.chunk_id, chunk.page_number
-            )
+            self.documents[label] = _build_document_citation(label, chunk)
             self._document_keys.add(key)
             self._context_chars += len(chunk.content)
             payload.append(
@@ -539,12 +551,7 @@ def run(
                 if context_chars + len(chunk.content) > limits.max_context_chars:
                     continue
                 label = f"S{len(doc_evidence) + 1}"
-                doc_evidence[label] = Citation(
-                    f"[{label}]",
-                    chunk.document_id,
-                    chunk.chunk_id,
-                    chunk.page_number,
-                )
+                doc_evidence[label] = _build_document_citation(label, chunk)
                 context_chars += len(chunk.content)
                 payload.append(
                     {

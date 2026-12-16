@@ -16,6 +16,7 @@ class Citation:
     page_number: int | None
     start_offset: int | None
     end_offset: int | None
+    snippet: str = ""
 
 
 @dataclass(frozen=True)

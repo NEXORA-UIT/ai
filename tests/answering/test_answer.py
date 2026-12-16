@@ -54,9 +54,7 @@ def test_empty_context_refuses_without_calling_client() -> None:
     answer_module = import_module("src.answering.answer")
     client = _client()
 
-    result = answer_module.answer_with_sources(
-        "question", _BOARD_A, [], client=client
-    )
+    result = answer_module.answer_with_sources("question", _BOARD_A, [], client=client)
 
     assert result.refused is True
     assert result.citations == ()
@@ -109,8 +107,7 @@ def test_cross_board_evidence_is_rejected_before_context_or_client(
     client.complete.assert_not_called()
 
 
-def test_context_budget_keeps_only_whole_chunks_and_citations(
-) -> None:
+def test_context_budget_keeps_only_whole_chunks_and_citations() -> None:
     answer_module = import_module("src.answering.answer")
     first = _chunk("first", content="one")
     second = _chunk("second", content="two")
@@ -253,3 +250,22 @@ def test_provider_failure_is_typed_and_does_not_fabricate_answer() -> None:
         answer_module.answer_with_sources(
             "question", _BOARD_A, [_chunk("known")], client=client
         )
+
+
+def test_citation_includes_normalized_snippet_bounded_at_280_chars() -> None:
+    answer_module = import_module("src.answering.answer")
+    long_content = "Tài liệu\n  hướng dẫn  " + ("chi tiết " * 50)
+    chunk = _chunk("chunk-snippet", content=long_content)
+    client = _client(cited_ids=["chunk-snippet"])
+
+    result = answer_module.answer_with_sources(
+        "question", _BOARD_A, [chunk], client=client
+    )
+
+    assert len(result.citations) == 1
+    snippet = result.citations[0].snippet
+    assert len(snippet) <= 280
+    assert "\n" not in snippet
+    assert "  " not in snippet
+    assert snippet.startswith("Tài liệu hướng dẫn chi tiết")
+    assert snippet.endswith("...")

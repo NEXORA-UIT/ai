@@ -91,6 +91,8 @@ def test_agent_chat_successful_answer(monkeypatch):
                 document_id=DOC_ID,
                 chunk_id=CHUNK_ID,
                 page_number=4,
+                file_name="vacation_policy.pdf",
+                snippet="Employees get 15 days of annual leave.",
             ),
         ),
     )
@@ -112,6 +114,8 @@ def test_agent_chat_successful_answer(monkeypatch):
         "document_id": DOC_ID,
         "chunk_id": CHUNK_ID,
         "page_number": 4,
+        "file_name": "vacation_policy.pdf",
+        "snippet": "Employees get 15 days of annual leave.",
     }
 
 

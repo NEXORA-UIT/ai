@@ -96,6 +96,8 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 document_id=citation.document_id,
                 chunk_id=citation.chunk_id,
                 page_number=citation.page_number,
+                file_name=citation.file_name,
+                snippet=citation.snippet,
             )
             for citation in result.citations
         ],

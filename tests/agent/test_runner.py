@@ -514,3 +514,21 @@ def test_context_is_immutable_and_board_uuid_is_normalized():
 def test_invalid_limits_rejected(kwargs):
     with pytest.raises(ValueError):
         Limits(**kwargs)
+
+
+def test_answer_citation_exposes_file_name_and_normalized_snippet():
+    chunk = EvidenceChunk(
+        BOARD_A,
+        "document-1",
+        "chunk-1",
+        "  Release   date\nis   December 1.  ",
+        page_number=3,
+        file_name="release-plan.pdf",
+    )
+    model = FakeModel(search(), ModelReply("Release is December 1. [S1]"))
+    result = execute(model, FakeRetriever((chunk,)))
+
+    assert result.status == "answered"
+    assert len(result.citations) == 1
+    assert result.citations[0].file_name == "release-plan.pdf"
+    assert result.citations[0].snippet == "Release date is December 1."

@@ -157,6 +157,7 @@ class CitationResponse(BaseModel):
     page_number: int | None
     start_offset: int | None
     end_offset: int | None
+    snippet: str = ""
 
 
 class AnswerResponse(BaseModel):
@@ -174,6 +175,8 @@ class AgentCitation(BaseModel):
     document_id: str
     chunk_id: str
     page_number: int | None = None
+    file_name: str | None = None
+    snippet: str | None = None
 
 
 class AgentCardReference(BaseModel):
