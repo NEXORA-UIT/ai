@@ -11,8 +11,10 @@ from src.api.config import (
     DATABASE_UNAVAILABLE_DETAIL,
     SEARCH_ROUTE_PATH,
 )
+from src.api.maintenance import raise_index_http_error
 from src.api.schemas import SearchChunkResponse, SearchRequest, SearchResponse
 from src.api.security import require_service_key
+from src.persistence.board_index import BoardIndexError, board_kb_session
 from src.persistence.errors import DatabaseConnectionError
 from src.retrieval.schemas import SearchResult
 
@@ -43,7 +45,7 @@ def search_documents(
     summary="Search documents in one Board",
     description=(
         "Run Board-scoped dense and BM25 retrieval, fuse candidates with RRF, "
-        "and rerank the final citation-ready chunks. The caller must already be "
+        "and select the final citation-ready chunks by RRF score. The caller must be "
         "authorized for the supplied Board."
     ),
     responses={
@@ -61,14 +63,17 @@ def search_documents(
     dependencies=[Depends(require_service_key)],
 )
 def search_board_documents(request: SearchRequest) -> SearchResponse:
-    """Return bounded, reranked evidence without internal storage keys."""
+    """Return bounded RRF-ranked evidence without internal storage keys."""
     try:
-        result: SearchResult = search_documents(
-            request.question,
-            request.board_id,
-            top_k=request.top_k,
-            candidate_k=request.candidate_k,
-        )
+        with board_kb_session(request.board_id):
+            result: SearchResult = search_documents(
+                request.question,
+                request.board_id,
+                top_k=request.top_k,
+                candidate_k=request.candidate_k,
+            )
+    except BoardIndexError as exc:
+        raise_index_http_error(exc)
     except DatabaseConnectionError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

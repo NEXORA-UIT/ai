@@ -1,3 +1,5 @@
+> Cập nhật AI #6: Backend Prisma sở hữu schema dùng chung (`DocumentStatus`, vector1024, deleted_at, chunk_count). Bootstrap SQL mô tả dưới đây chỉ là fixture dev legacy, không dùng trên DB nhóm hoặc nghiệm thu Gemini. Xem [testing Prisma](../testing.md) và [handover](../../handovers/2026-12-12-ai-issue-6-backend.md).
+
 # Hướng dẫn Lưu trữ Document & pgvector Ingestion Local
 
 Tài liệu hướng dẫn kiến trúc, schema dev/test, cơ chế giao dịch và thao tác CLI lưu trữ tài liệu, chunks và vector 1024 chiều vào PostgreSQL với pgvector trong repo `ai`.

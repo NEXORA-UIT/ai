@@ -12,6 +12,7 @@ from src.api.config import (
     API_V1_PREFIX,
     DATABASE_UNAVAILABLE_DETAIL,
 )
+from src.api.maintenance import raise_index_http_error
 from src.api.schemas import (
     AgentCardReference,
     AgentChatRequest,
@@ -19,6 +20,7 @@ from src.api.schemas import (
     AgentCitation,
 )
 from src.api.security import require_service_key
+from src.persistence.board_index import BoardIndexError, board_kb_session
 from src.persistence.errors import DatabaseConnectionError
 from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
 
@@ -47,11 +49,14 @@ logger = logging.getLogger("uvicorn.error")
 def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
     """Execute one bounded agent chat request and return grounded results."""
     try:
-        result = chat_with_agent(
-            question=request.question,
-            board_id=request.board_id,
-            top_k=request.top_k,
-        )
+        with board_kb_session(request.board_id):
+            result = chat_with_agent(
+                question=request.question,
+                board_id=request.board_id,
+                top_k=request.top_k,
+            )
+    except BoardIndexError as exc:
+        raise_index_http_error(exc)
     except DatabaseConnectionError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

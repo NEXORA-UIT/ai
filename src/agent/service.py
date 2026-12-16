@@ -30,6 +30,7 @@ from src.agent.runner import (
 )
 from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
 from src.agent.tools import TOOL_NAME, check_board_scope, tool_schema, validate_query
+from src.persistence.board_index import board_kb_operation
 from src.providers.llm.adapters import SessionModel
 from src.providers.llm.contracts import LlmConfigurationError
 from src.providers.llm.factory import create_llm_session
@@ -145,6 +146,7 @@ def _resolve_board_provider() -> BoardDataProvider | None:
     return None
 
 
+@board_kb_operation
 def chat_with_agent(
     question: str,
     board_id: str | UUID,

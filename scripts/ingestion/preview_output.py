@@ -92,7 +92,7 @@ def _render_json(args: Namespace, result: PreviewResult) -> None:
             "model_revision": embedded_doc.model_revision,
             "dimension": embedded_doc.dimension,
             "normalized": embedded_doc.normalized,
-            "device": args.device,
+            "provider": "google",
             "batch_size": args.batch_size,
             "model_load_time_seconds": round(model_load_time, 3),
             "encode_time_seconds": round(encode_time, 3),
@@ -155,10 +155,11 @@ def _render_console(args: Namespace, result: PreviewResult) -> None:
 
     if chunked:
         rev = chunked.config.get("tokenizer_revision")
+        name = chunked.config.get("tokenizer_name", "unknown")
         tok_label = (
             "Whitespace (Test Mode)"
             if args.whitespace_tokenizer
-            else f"BGE-M3 @ {rev[:7] if rev else 'latest'}"
+            else f"{name} @ {rev or 'unknown'}"
         )
         print("\n" + "=" * CONSOLE_SEPARATOR_WIDTH)
         print(f"NEXORA RAG RECURSIVE CHUNKING PREVIEW [{tok_label}]")
@@ -195,14 +196,13 @@ def _render_console(args: Namespace, result: PreviewResult) -> None:
 
     if embedded_doc:
         print("\n" + "=" * CONSOLE_SEPARATOR_WIDTH)
-        print("NEXORA RAG DENSE EMBEDDING PREVIEW [BAAI/bge-m3]")
+        print("NEXORA RAG DENSE EMBEDDING PREVIEW [Gemini]")
         print("=" * CONSOLE_SEPARATOR_WIDTH)
         print(f"Total Vectors:     {len(embedded_doc.chunks)}")
         print(f"Vector Dimension:  {embedded_doc.dimension}")
         print(f"L2 Normalized:     {embedded_doc.normalized}")
         print(f"Model ID:          {embedded_doc.model_name}")
         print(f"Model Revision:    {embedded_doc.model_revision}")
-        print(f"Device:            {args.device}")
         print(f"Batch Size:        {args.batch_size}")
         print(f"Model Load Time:   {model_load_time:.2f}s")
         print(

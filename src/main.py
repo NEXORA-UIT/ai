@@ -11,24 +11,21 @@ from src.api.agent import router as agent_router
 from src.api.answers import router as answers_router
 from src.api.documents import router as documents_router
 from src.api.search import router as search_router
-from src.embedding.runtime import get_default_embedder
-from src.reranking.config import get_rerank_candidate_limit, get_rerank_max_length
-from src.reranking.cross_encoder import get_default_reranker
-from src.retrieval.config import DEFAULT_SEARCH_TOP_K
+from src.embedding.runtime import close_default_embedder, get_default_embedder
 
 
 def _warmup_models() -> None:
     get_default_embedder().embed_texts(["Nexora model warmup"])
-    get_default_reranker().score_pairs("Nexora", ["Nexora model warmup"])
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    get_rerank_candidate_limit(top_k=DEFAULT_SEARCH_TOP_K)
-    get_rerank_max_length()
-    if environ.get("AI_WARMUP_MODELS") == "1":
-        await run_in_threadpool(_warmup_models)
-    yield
+    try:
+        if environ.get("AI_WARMUP_MODELS") == "1":
+            await run_in_threadpool(_warmup_models)
+        yield
+    finally:
+        await run_in_threadpool(close_default_embedder)
 
 
 def create_app() -> FastAPI:

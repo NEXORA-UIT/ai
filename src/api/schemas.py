@@ -80,7 +80,7 @@ class SearchChunkResponse(BaseModel):
     page_number: int | None
     start_offset: int | None
     end_offset: int | None
-    rerank_score: float
+    rerank_score: float = Field(description="Compatibility alias of rrf_score")
     rrf_score: float
 
 

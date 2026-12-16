@@ -1,0 +1,100 @@
+{
+  "postgres_version": "17.12",
+  "listen_address": "127.0.0.1/32",
+  "port": 55433,
+  "database": "nexora_ai_prisma_test",
+  "pgvector_version": "0.8.7",
+  "embedding_type": "vector(1024)",
+  "status_udt": "DocumentStatus",
+  "hnsw_index_definition": "CREATE INDEX idx_document_chunks_embedding_hnsw ON public.document_chunks USING hnsw (embedding vector_cosine_ops)",
+  "backend_snapshot": "NEXORA-UIT/be@20c872b5be8e0a601dd473b57f89c9b8426a4575; Prisma tree identical to merged staging",
+  "prisma_schema_sha256": "fcf9984805d637901b7488bee605ce73b75719ba50a355da1637be51b27a6741",
+  "applied_migrations": [
+    {
+      "name": "20260930162541_auth_core",
+      "checksum": "8072a3dabd38d63103413bcb0834a4eb674cb91c65c8e1123c83ffcc110a7e38"
+    },
+    {
+      "name": "20261007101908_core_relational_foundation",
+      "checksum": "3f958b831fc38724deaf78139dd99680763eaf72cf8736dec21672f08ea3bb7d"
+    },
+    {
+      "name": "20261007141406_workspace_invitations",
+      "checksum": "a8ddd50b728b00163ff5681169336ce89f79175048ae42aeb48a558fad7f0e24"
+    },
+    {
+      "name": "20261007142346_workspace_domain_category",
+      "checksum": "a6c316a9858dec72da972c1273bc8b2799919b368602e6350aaa17d10c55d4e4"
+    },
+    {
+      "name": "20261007160000_workspace_invitation_pending_unique",
+      "checksum": "c2d610c800aadbba6ba4e79598f5147cdfc87638e7f1017a7f5353fa65d76461"
+    },
+    {
+      "name": "20261007180000_core_board_list",
+      "checksum": "64d316a3054d0995090901b0f0fd6a6876f043e715d69c3103326db7f2d2850e"
+    },
+    {
+      "name": "20261008120000_preserve_legacy_pm_attribution",
+      "checksum": "f805a752eda05574fdf34814feb4e40a29045d940d43897b22079eaa37033fed"
+    },
+    {
+      "name": "20261008130000_clear_migrated_pm_attribution",
+      "checksum": "78682aae33e53fe606df414e0522a48f5689fa9191b23fec7c6de5e9a1206020"
+    },
+    {
+      "name": "20261008150000_core_card",
+      "checksum": "bd38aab9686f0630bfd3fd66f43361a01ca73cba5bc84b2dde46f4fcd3841647"
+    },
+    {
+      "name": "20261008180000_rest_core_completion",
+      "checksum": "617f2cdf816751ee6c8f5bb21c7f0791babc0eb736ae5c55671a18af7417bad9"
+    },
+    {
+      "name": "20261008190000_pending_object_cleanup",
+      "checksum": "37e1561ff87a25629afda69858415fe1e82a9b2f94762e1ac651cd4cf5d6e7d9"
+    },
+    {
+      "name": "20261008200000_workspace_membership_history",
+      "checksum": "e9462ad7680715bf9d2a7487848362442f97ce492328a60a3cd8bd84247cc3e1"
+    },
+    {
+      "name": "20261008210000_workspace_audit_and_pm_provenance",
+      "checksum": "9ad2bdbda080023439076dd55dd76c393192cccefd1e994d9cb32e94c905673f"
+    },
+    {
+      "name": "20261023120000_scheduled_reminders_and_attachment_cleanup",
+      "checksum": "c057f52a8f3367f24363f3796fef09102ae3435c06b850d4546537f20494a324"
+    },
+    {
+      "name": "20261023130000_due_reminder_queue_state",
+      "checksum": "edc0424b8ee749db0a9cc87a6dd8db0494408c9e5e1a3d17e2f10b58a7d371d3"
+    },
+    {
+      "name": "20261029100000_enable_pgvector",
+      "checksum": "67d664a66e215bbb24bb21fd2697d9d07025e4f75f2bcd3bc6964df457f63b82"
+    },
+    {
+      "name": "20261212103000_ws0_foundation",
+      "checksum": "ead322d442c32351b1ce3cfb6ea7237536e366c9cbb9b1172dada6ff155bfd7c"
+    }
+  ],
+  "rows_after_five_tests": {
+    "documents": 0,
+    "document_chunks": 0,
+    "\"User\"": 0,
+    "\"Workspace\"": 0
+  },
+  "remaining_advisory_locks": 0,
+  "postgres_archive_sha256": "a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08",
+  "pgvector_source_tag": "v0.8.7",
+  "pgvector_source_commit": "f37c13f68b57d2c3472b2214fbcff699d6d34876",
+  "private_credentials": "generated, ignored .local/ only; not included in evidence",
+  "postgres18_after": {
+    "status": "Running",
+    "service": "postgresql-x64-18",
+    "port_5432_listening": true
+  },
+  "merged_backend_staging": "c534c91b1d74d01206e597b07114dc85adb16b0c",
+  "identical_prisma_tree": "89ad8f2d37b057b1d13e925e41582c1881aeb358"
+}

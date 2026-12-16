@@ -11,12 +11,14 @@ import pytest
 from evaluation.seed_corpus import UnsafeSeedTargetError, seed_corpus
 from src.embedding.config import (
     DEFAULT_DENSE_DIMENSION,
-    DEFAULT_MODEL_ID,
-    DEFAULT_MODEL_REVISION,
 )
 
 _TEST_URL = "postgresql://test_user:test_pass@127.0.0.1/nexora_ai_retrieval_test"
 _DATASET = Path("evaluation/golden/synthetic/corpus.jsonl")
+# Frozen legacy data remains unchanged; this double matches its manifest.
+_embedding = json.loads(_DATASET.with_name("manifest.json").read_text())["embedding"]
+DEFAULT_MODEL_ID = _embedding["model_id"]
+DEFAULT_MODEL_REVISION = _embedding["revision"]
 
 
 class _FixedEmbedder:

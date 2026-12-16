@@ -1,15 +1,12 @@
 # Chạy demo RAG qua Swagger
 
-Docker Compose chạy FastAPI, Apache Tika và PostgreSQL có pgvector. Service
-schema tự chuẩn bị database demo trước khi API khởi động.
+Docker Compose chạy FastAPI và Apache Tika. Backend Prisma sở hữu schema của DB PostgreSQL/pgvector dùng chung; cần migrate DB đó trước khi chạy AI.
 
 ## 1. Chuẩn bị
 
 - Mở Docker Desktop ở chế độ Linux containers.
-- Trong `.env`, đặt `AI_SERVICE_API_KEY` và `GEMINI_API_KEY`. Swagger dùng
-  service key. FastAPI dùng Gemini key để gọi API thật.
-- Compose dùng database `nexora_ai_demo` và Tika trong mạng Docker.
-  `DATABASE_URL` và `TIKA_SERVER_ENDPOINT` trong `.env` dành cho chế độ chạy local.
+- Trong `.env`, đặt `AI_SERVICE_API_KEY`, `GEMINI_API_KEY` và `DATABASE_URL` (`GEMINI_CHAT_MODEL=gemini-4-hydrogen`). Swagger dùng service key; FastAPI dùng `GEMINI_API_KEY` cho cả embedding và RAG/Agent.
+- Compose chỉ chạy AI và Tika; DB chung cần được Backend áp dụng Prisma migrations trước. `DATABASE_URL` phải truy cập được từ container (Windows host dùng `host.docker.internal`). Board/user UUID phải tồn tại trong DB chung; không dùng UUID giả hoặc bootstrap SQL legacy.
 - Nếu cổng 8000 hoặc 9998 đang bận, đặt `NEXORA_AI_PORT` hoặc `AI_TIKA_PORT` trong
   `.env` trước khi chạy.
 
@@ -29,8 +26,7 @@ Nếu đã có image và chỉ cần bật lại stack, dùng image local:
 docker compose up -d --no-build --pull never --wait --wait-timeout 900
 ```
 
-Lần đầu sẽ tải image, cài dependencies và nạp BGE-M3 cùng reranker. Compose
-giữ cache model, tài liệu upload và database trong volume qua các lần chạy.
+Lần đầu sẽ tải image và cài dependencies. Embedding gọi Gemini; không tải weights local. Compose giữ file upload trong volume, DB do Backend quản lý.
 Theo dõi khởi động bằng `docker compose logs -f api`. Khi API báo healthy,
 mở [Swagger](http://127.0.0.1:8000/docs).
 

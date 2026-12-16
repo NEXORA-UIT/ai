@@ -1,0 +1,33 @@
+{
+  "model": "gemini-embedding-001",
+  "dimension": 1024,
+  "normalized": true,
+  "sdk_versions": {
+    "google-genai": "2.34.0",
+    "tiktoken": "0.14.0",
+    "psycopg": "3.3.6",
+    "pgvector": "0.5.1"
+  },
+  "tika_version": "3.3.3",
+  "postgresql": "17.12",
+  "pgvector_extension": "0.8.7",
+  "board_id": "<disposable-board>",
+  "documents": [
+    {
+      "document_id": "<document-1>",
+      "path": "<export>/guide.docx",
+      "file_name": "guide.docx",
+      "file_size": 1069,
+      "sha256": "3121a77de2bb2219a479b253774f550e7d863e4fa05e40590b641c68cbb6b37d"
+    },
+    {
+      "document_id": "<document-2>",
+      "path": "<export>/architecture.pdf",
+      "file_name": "architecture.pdf",
+      "file_size": 984,
+      "sha256": "581139b803c095c974b0057aea60c91a88ddf4a08fe2fbbe57cb23e2d897f3ed"
+    }
+  ],
+  "synthetic_sources_only": true,
+  "ingestion_batch_size": 8
+}

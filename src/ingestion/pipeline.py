@@ -27,11 +27,14 @@ from src.ingestion.extraction.tika_client import (
     DEFAULT_TIMEOUT_SECONDS,
     TikaClient,
 )
+from src.persistence.board_index import board_kb_operation
 from src.persistence.document_storage import DocumentStorage, sanitize_error_message
+from src.persistence.errors import StorageValidationError
 
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
     from src.ingestion.chunking.tokenizer import TokenCounter
+    from src.persistence.reindex_storage import OriginalDocument
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +115,7 @@ def extract_clean_and_chunk(
 
     Args:
         file_path: Path to target file (.txt, .pdf, .docx).
-        token_counter: TokenCounter instance (defaults to BgeM3Tokenizer).
+        token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
         tika_endpoint: Optional override for Apache Tika endpoint.
@@ -157,11 +160,11 @@ def extract_clean_chunk_and_embed(
 
     Args:
         file_path: Path to target file (.txt, .pdf, .docx).
-        embedder: Optional Embedder instance (defaults to lazy BgeM3Embedder on CPU).
-        token_counter: TokenCounter instance (defaults to BgeM3Tokenizer).
+        embedder: Optional Embedder instance (defaults to GeminiEmbedder).
+        token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
-        batch_size: Inference batch size for document embedding (default 2).
+        batch_size: Inference batch size for document embedding (default 8).
         tika_endpoint: Optional override for Apache Tika endpoint.
         timeout: HTTP timeout in seconds.
         max_file_size_bytes: Maximum allowed file size limit.
@@ -207,9 +210,11 @@ def embed_chunked_document(
         normalized=True,
         chunking_version=chunked.chunking_version,
         cleaning_version=cleaned.cleaning_version,
+        chunking_config=dict(chunked.config),
     )
 
 
+@board_kb_operation
 def ingest_file_to_storage(
     file_path: Path | str | ValidatedFile,
     board_id: str | uuid.UUID,
@@ -225,6 +230,7 @@ def ingest_file_to_storage(
     tika_endpoint: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
+    source_metadata: OriginalDocument | None = None,
 ) -> tuple[str, EmbeddedDocument]:
     """Execute complete ingestion pipeline and persist to PostgreSQL/pgvector.
 
@@ -272,6 +278,23 @@ def ingest_file_to_storage(
         mime_type=validated.mime_type,
     )
     storage_key = f"local://{path.resolve().as_posix()}"
+    if source_metadata is not None:
+        if (
+            str(board_id) != source_metadata.board_id
+            or str(document_id) != source_metadata.id
+            or str(uploaded_by) != source_metadata.uploaded_by
+            or (path.name, validated.mime_type, validated.size_bytes, sha256)
+            != (
+                source_metadata.file_name,
+                source_metadata.mime_type,
+                source_metadata.file_size,
+                source_metadata.checksum,
+            )
+        ):
+            raise StorageValidationError(
+                "Original source identity changed before claim"
+            )
+        storage_key = source_metadata.storage_key
 
     if storage is None:
         storage = DocumentStorage()

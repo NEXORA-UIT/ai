@@ -1,0 +1,25 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- <repo>\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: <repo>
+configfile: pyproject.toml
+plugins: anyio-4.15.1
+collecting ... collected 15 items
+
+tests/ingestion/test_reindex_board.py::test_check_does_not_write_or_call_cloud PASSED [  6%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[missing] PASSED [ 13%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[extra] PASSED [ 20%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[duplicate] PASSED [ 26%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[checksum] PASSED [ 33%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[name] PASSED [ 40%]
+tests/ingestion/test_reindex_board.py::test_preflight_rejects_invalid_manifest_before_writes[size] PASSED [ 46%]
+tests/ingestion/test_reindex_board.py::test_empty_board_is_noop_without_cloud PASSED [ 53%]
+tests/ingestion/test_reindex_board.py::test_smoke_failure_does_not_mark_or_claim PASSED [ 60%]
+tests/ingestion/test_reindex_board.py::test_cli_does_not_expose_provider_errors PASSED [ 66%]
+tests/persistence/test_reindex_board_database.py::test_reindex_preserves_sources_locks_only_target_and_reruns_without_duplicates PASSED [ 73%]
+tests/persistence/test_reindex_board_database.py::test_second_document_failure_keeps_board_pending_until_full_rerun PASSED [ 80%]
+tests/persistence/test_reindex_board_database.py::test_cli_check_is_read_only_without_gemini_key PASSED [ 86%]
+tests/persistence/test_reindex_board_database.py::test_manifest_from_other_board_is_rejected_without_writes PASSED [ 93%]
+tests/persistence/test_reindex_board_database.py::test_completion_verification_rolls_back_all_markers PASSED [100%]
+
+============================= 15 passed in 19.34s =============================

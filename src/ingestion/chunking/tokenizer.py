@@ -1,10 +1,10 @@
 """Tokenizer abstractions and wrappers for token-accurate chunking."""
 
+from importlib.metadata import version
 from typing import Protocol
 
-from tokenizers import Tokenizer
+import tiktoken
 
-from src.embedding.config import DEFAULT_MODEL_ID, DEFAULT_MODEL_REVISION
 from src.ingestion.exceptions import TokenizerLoadError
 
 
@@ -54,49 +54,25 @@ class WhitespaceTokenCounter:
         return list(range(count))
 
 
-class BgeM3Tokenizer:
-    """Wrapper around Hugging Face tokenizers for BAAI/bge-m3.
+class TiktokenTokenCounter:
+    """Count all cl100k_base tokens, treating special-looking strings as text."""
 
-    Loads only the tokenizer metadata/vocabulary without model weights.
-    Explicitly disables padding and truncation to count full documents.
-    """
+    name = "cl100k_base"
 
-    def __init__(
-        self,
-        model_id: str = DEFAULT_MODEL_ID,
-        revision: str = DEFAULT_MODEL_REVISION,
-    ) -> None:
-        self.model_id = model_id
-        self._revision = revision
+    def __init__(self) -> None:
         try:
-            self._tokenizer = Tokenizer.from_pretrained(model_id, revision=revision)
+            self._encoding = tiktoken.get_encoding(self.name)
+            self._revision = version("tiktoken")
         except Exception as exc:
-            raise TokenizerLoadError(
-                f"Failed to load tokenizer '{model_id}' (revision: {revision}): {exc}"
-            ) from exc
-
-        # Explicitly ensure tokenizer counts all tokens without truncation or padding
-        self._tokenizer.no_padding()
-        self._tokenizer.no_truncation()
-
-    @property
-    def name(self) -> str:
-        return self.model_id
+            raise TokenizerLoadError("Failed to load cl100k_base tokenizer") from exc
 
     @property
     def revision(self) -> str:
         return self._revision
 
     def count_tokens(self, text: str, add_special_tokens: bool = False) -> int:
-        """Return token count for text. Returns 0 for empty or whitespace-only text."""
-        if not text or text.isspace():
-            return 0
-        encoding = self._tokenizer.encode(text, add_special_tokens=add_special_tokens)
-        return len(encoding.ids)
+        return len(self.encode_ids(text, add_special_tokens=add_special_tokens))
 
     def encode_ids(self, text: str, add_special_tokens: bool = False) -> list[int]:
-        """Encode text to token IDs list."""
-        if not text or text.isspace():
-            return []
-        encoding = self._tokenizer.encode(text, add_special_tokens=add_special_tokens)
-        return list(encoding.ids)
+        # cl100k_base adds no BOS/EOS tokens, including for legacy callers asking so.
+        return self._encoding.encode_ordinary(text)

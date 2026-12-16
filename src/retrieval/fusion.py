@@ -67,9 +67,7 @@ def fuse_rrf(
                 existing is not None
                 and source.document_id != existing.source.document_id
             ):
-                raise ValueError(
-                    f"chunk_id {chunk_id} has conflicting document IDs"
-                )
+                raise ValueError(f"chunk_id {chunk_id} has conflicting document IDs")
             if chunk_id in seen_in_channel:
                 continue
             seen_in_channel.add(chunk_id)
@@ -88,7 +86,12 @@ def fuse_rrf(
 
     ranked = sorted(
         accumulated.values(),
-        key=lambda item: (-item.score, item.source.chunk_id),
+        key=lambda item: (
+            -item.score,
+            item.source.document_id,
+            item.source.chunk_index,
+            item.source.chunk_id,
+        ),
     )
     if top_k is not None:
         ranked = ranked[:top_k]

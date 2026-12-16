@@ -9,7 +9,7 @@ ENV PYTHONUNBUFFERED=1 \
     PATH="/opt/nexora-venv/bin:$PATH"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -199,7 +199,7 @@ class EmbeddedDocument:
         chunks: Ordered list of EmbeddedChunk objects.
         model_name: Identifier of the embedding model used.
         model_revision: Revision commit hash of the model.
-        dimension: Embedding dimensionality (default: configured BGE-M3 dimension).
+        dimension: Embedding dimensionality (default: configured Gemini dimension).
         normalized: Whether embeddings are L2 normalized (default: True).
         chunking_version: Semantic version of chunking algorithm used.
         cleaning_version: Semantic version of cleaning algorithm used.
@@ -215,3 +215,4 @@ class EmbeddedDocument:
     normalized: bool = True
     chunking_version: str = CHUNKING_VERSION
     cleaning_version: str = DEFAULT_CLEANING_VERSION
+    chunking_config: dict[str, Any] = field(default_factory=dict)

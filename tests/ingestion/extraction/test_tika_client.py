@@ -142,7 +142,17 @@ class TestTikaClient:
         with pytest.raises(TikaExtractionError, match="unexpected response format"):
             client.extract_bytes(b"content", file_name="empty_meta.pdf")
 
-    def test_fallback_when_rmeta_returns_404(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "filename,mime_type",
+        [
+            ("fallback.pdf", "application/pdf"),
+            (
+                "fallback.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ],
+    )
+    def test_fallback_when_rmeta_returns_404(self, monkeypatch, filename, mime_type):
         rmeta_resp = MagicMock(spec=httpx.Response)
         rmeta_resp.status_code = 404
 
@@ -152,7 +162,7 @@ class TestTikaClient:
 
         meta_resp = MagicMock(spec=httpx.Response)
         meta_resp.status_code = 200
-        meta_resp.json.return_value = {"Content-Type": "text/plain", "Page-Count": "1"}
+        meta_resp.json.return_value = {"Content-Type": mime_type, "Page-Count": "1"}
 
         def mock_put(self, url, **kwargs):
             if "/rmeta/text" in url:
@@ -167,9 +177,9 @@ class TestTikaClient:
 
         client = TikaClient(endpoint="http://127.0.0.1:9998")
         result = client.extract_bytes(
-            b"text content", file_name="fallback.txt", mime_type="text/plain"
+            b"binary document", file_name=filename, mime_type=mime_type
         )
 
         assert result.raw_text == "Fallback extracted text from /tika"
         assert result.page_count == 1
-        assert result.mime_type == "text/plain"
+        assert result.mime_type == mime_type

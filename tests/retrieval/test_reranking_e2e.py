@@ -11,9 +11,9 @@ from src.embedding.config import (
     DEFAULT_MODEL_ID,
     DEFAULT_MODEL_REVISION,
 )
-from src.reranking.select import rerank_chunks
 from src.retrieval.fusion import fuse_rrf
 from src.retrieval.hybrid import search_hybrid_candidates
+from src.retrieval.ranking import rerank_fused_candidates
 
 _BOARD_A = "11111111-1111-1111-1111-111111111111"
 _QUERY_VECTOR = [1.0] + [0.0] * (DEFAULT_DENSE_DIMENSION - 1)
@@ -102,8 +102,8 @@ def test_postgres_hybrid_retrieval_to_reranker_preserves_scope_and_sources(
         storage=storage,
     )
     fused = fuse_rrf(candidates)
-    results = rerank_chunks(
-        "reranking control", fused, reranker=reranker
+    results = rerank_fused_candidates(
+        "reranking control", UUID(board_a), fused, top_k=5, reranker=reranker
     )
 
     assert embedder.calls == [["reranking control"]]
@@ -111,4 +111,4 @@ def test_postgres_hybrid_retrieval_to_reranker_preserves_scope_and_sources(
     assert results[0].source.chunk_id == eligible_chunk_id
     assert results[0].source.board_id == board_a
     assert results[0].source.storage_key.startswith("local://retrieval-tests/")
-    assert reranker.passages == ["reranking control eligible source"]
+    assert reranker.passages == []  # Deprecated input is ignored; no local scoring.

@@ -21,8 +21,10 @@ from src.api.config import (
     API_V1_PREFIX,
     DATABASE_UNAVAILABLE_DETAIL,
 )
+from src.api.maintenance import raise_index_http_error
 from src.api.schemas import AnswerResponse, CitationResponse, SearchRequest
 from src.api.security import require_service_key
+from src.persistence.board_index import BoardIndexError, board_kb_session
 from src.persistence.errors import DatabaseConnectionError
 from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
 
@@ -50,12 +52,15 @@ logger = logging.getLogger("uvicorn.error")
 def answer_board_question(request: SearchRequest) -> AnswerResponse:
     """Return a grounded answer or an explicit refusal without storage details."""
     try:
-        result = answer_question(
-            request.question,
-            request.board_id,
-            top_k=request.top_k,
-            candidate_k=request.candidate_k,
-        )
+        with board_kb_session(request.board_id):
+            result = answer_question(
+                request.question,
+                request.board_id,
+                top_k=request.top_k,
+                candidate_k=request.candidate_k,
+            )
+    except BoardIndexError as exc:
+        raise_index_http_error(exc)
     except DatabaseConnectionError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

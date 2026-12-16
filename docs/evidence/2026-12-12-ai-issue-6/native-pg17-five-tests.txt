@@ -1,0 +1,15 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- <repo>\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: <repo>
+configfile: pyproject.toml
+plugins: anyio-4.15.1
+collecting ... collected 5 items
+
+tests/persistence/test_board_index_prisma.py::test_real_connections_enforce_same_board_locks_and_allow_other_board PASSED [ 20%]
+tests/persistence/test_board_index_prisma.py::test_real_pending_marker_survives_connection_release PASSED [ 40%]
+tests/persistence/test_board_index_prisma.py::test_real_legacy_ready_index_requires_rebuild PASSED [ 60%]
+tests/persistence/test_board_index_prisma.py::test_real_dense_and_corpus_exclude_old_deleted_wrong_board_and_wrong_tokenizer PASSED [ 80%]
+tests/persistence/test_board_index_prisma.py::test_real_document_writer_uses_prisma_enum_and_complete_fingerprint PASSED [100%]
+
+============================== 5 passed in 3.13s ==============================
