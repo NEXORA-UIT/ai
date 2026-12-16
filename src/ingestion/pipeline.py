@@ -54,15 +54,19 @@ def _record_ingestion_failure(
     *,
     stage: str,
     error: Exception,
+    expected_generation: str | uuid.UUID | None = None,
 ) -> None:
     try:
-        storage.mark_document_failed(
-            document_id=document_id,
-            processing_token=token,
-            error_stage=stage,
-            error_type=type(error).__name__,
-            error_message=sanitize_error_message(error),
-        )
+        kwargs: dict[str, object] = {
+            "document_id": document_id,
+            "processing_token": token,
+            "error_stage": stage,
+            "error_type": type(error).__name__,
+            "error_message": sanitize_error_message(error),
+        }
+        if expected_generation is not None:
+            kwargs["expected_generation"] = expected_generation
+        storage.mark_document_failed(**kwargs)
     except Exception as exc:
         logger.warning(
             "Could not record ingestion failure for document %s at %s (%s)",
@@ -276,6 +280,8 @@ def ingest_file_to_storage(
     *,
     max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES,
     max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS,
+    processing_generation: str | uuid.UUID | None = None,
+    storage_key: str | None = None,
 ) -> tuple[str, EmbeddedDocument]:
     """Execute complete ingestion pipeline and persist to PostgreSQL/pgvector.
 
@@ -322,7 +328,7 @@ def ingest_file_to_storage(
         sha256=sha256,
         mime_type=validated.mime_type,
     )
-    storage_key = f"local://{path.resolve().as_posix()}"
+    resolved_storage_key = storage_key or f"local://{path.resolve().as_posix()}"
     if source_metadata is not None:
         if (
             str(board_id) != source_metadata.board_id
@@ -339,23 +345,26 @@ def ingest_file_to_storage(
             raise StorageValidationError(
                 "Original source identity changed before claim"
             )
-        storage_key = source_metadata.storage_key
+        resolved_storage_key = source_metadata.storage_key
 
     if storage is None:
         storage = DocumentStorage()
 
     # Phase 1: Claim/create document under short transaction
-    doc_id, token = storage.claim_or_create_document(
-        board_id=board_id,
-        uploaded_by=uploaded_by,
-        file_name=file_validation.file_name,
-        storage_key=storage_key,
-        mime_type=file_validation.mime_type,
-        file_size=file_validation.file_size_bytes,
-        checksum=file_validation.sha256,
-        document_id=document_id,
-        reclaim=reclaim,
-    )
+    claim_kwargs: dict[str, object] = {
+        "board_id": board_id,
+        "uploaded_by": uploaded_by,
+        "file_name": file_validation.file_name,
+        "storage_key": resolved_storage_key,
+        "mime_type": file_validation.mime_type,
+        "file_size": file_validation.file_size_bytes,
+        "checksum": file_validation.sha256,
+        "document_id": document_id,
+        "reclaim": reclaim,
+    }
+    if processing_generation is not None:
+        claim_kwargs["processing_generation"] = processing_generation
+    doc_id, token = storage.claim_or_create_document(**claim_kwargs)
 
     # Phase 2: Heavy computation completely OUTSIDE database transaction
     try:
@@ -374,22 +383,35 @@ def ingest_file_to_storage(
         )
     except Exception as exc:
         _record_ingestion_failure(
-            storage, doc_id, token, stage="extraction_or_embedding", error=exc
+            storage,
+            doc_id,
+            token,
+            stage="extraction_or_embedding",
+            error=exc,
+            expected_generation=processing_generation,
         )
         raise
 
     # Phase 3: Atomically persist chunks and transition to READY
     try:
-        storage.save_embedded_document(
-            document_id=doc_id,
-            processing_token=token,
-            embedded_doc=embedded_doc,
-            file_validation=file_validation,
-            storage_key=storage_key,
-        )
+        save_kwargs: dict[str, object] = {
+            "document_id": doc_id,
+            "processing_token": token,
+            "embedded_doc": embedded_doc,
+            "file_validation": file_validation,
+            "storage_key": resolved_storage_key,
+        }
+        if processing_generation is not None:
+            save_kwargs["expected_generation"] = processing_generation
+        storage.save_embedded_document(**save_kwargs)
     except Exception as exc:
         _record_ingestion_failure(
-            storage, doc_id, token, stage="storage_persist", error=exc
+            storage,
+            doc_id,
+            token,
+            stage="storage_persist",
+            error=exc,
+            expected_generation=processing_generation,
         )
         raise
 
