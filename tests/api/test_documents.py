@@ -53,16 +53,14 @@ def test_upload_persists_file_and_returns_public_ingestion_summary(
         "status": "READY",
         "chunk_count": 3,
         "total_tokens": 128,
+        "processing_generation": None,
     }
     staged = observed["file_path"]
     assert staged.mime_type == "text/plain"
     assert staged.size_bytes == len(b"BOARD_SCOPED_CONTENT")
     stored_path = staged.path
     assert stored_path == (
-        tmp_path
-        / "uploads"
-        / str(observed["document_id"])
-        / "board-policy.txt"
+        tmp_path / "uploads" / str(observed["document_id"]) / "board-policy.txt"
     )
     assert stored_path.read_bytes() == b"BOARD_SCOPED_CONTENT"
     assert observed["board_id"] == _BOARD_ID
@@ -160,3 +158,182 @@ def test_swagger_documents_multipart_upload_and_bearer_auth(
     assert operation["requestBody"]["content"].get("multipart/form-data")
     assert operation["security"] == [{"AIServiceBearer": []}]
     assert schema["components"]["schemas"]["DocumentUploadResponse"]
+    assert "/v1/documents/{document_id}/chunks" in schema["paths"]
+    assert "delete" in schema["paths"]["/v1/documents/{document_id}"]
+
+
+def test_backend_owned_upload_forwards_generation_and_cleans_temp_file(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    doc_id = UUID("55555555-5555-4555-8555-555555555555")
+    gen_id = UUID("66666666-6666-4666-8666-666666666666")
+    observed: dict[str, object] = {}
+
+    def ingest_file_to_storage(**kwargs):
+        observed.update(kwargs)
+        assert kwargs["file_path"].path.exists()
+        return str(doc_id), SimpleNamespace(total_chunks=4, total_tokens=200)
+
+    monkeypatch.setattr(documents_api, "ingest_file_to_storage", ingest_file_to_storage)
+
+    response = api_client.post(
+        "/v1/documents",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+        data={
+            "board_id": str(_BOARD_ID),
+            "uploaded_by": str(_UPLOADER_ID),
+            "document_id": str(doc_id),
+            "processing_generation": str(gen_id),
+            "storage_key": "boards/111/doc.md",
+            "reclaim": "true",
+        },
+        files={"file": ("doc.md", b"# Heading\nVietnamese", "text/markdown")},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json() == {
+        "document_id": str(doc_id),
+        "status": "READY",
+        "chunk_count": 4,
+        "total_tokens": 200,
+        "processing_generation": str(gen_id),
+    }
+    assert observed["document_id"] == doc_id
+    assert observed["processing_generation"] == gen_id
+    assert observed["storage_key"] == "boards/111/doc.md"
+    assert observed["reclaim"] is True
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_backend_owned_upload_cleans_temp_file_even_on_limit_error(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from src.ingestion.exceptions import PageLimitExceededError
+
+    def fail_page_limit(**_kwargs):
+        raise PageLimitExceededError("Document has 51 pages")
+
+    monkeypatch.setattr(documents_api, "ingest_file_to_storage", fail_page_limit)
+
+    response = api_client.post(
+        "/v1/documents",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+        data={
+            "board_id": str(_BOARD_ID),
+            "uploaded_by": str(_UPLOADER_ID),
+            "document_id": "55555555-5555-4555-8555-555555555555",
+            "storage_key": "boards/111/big.pdf",
+        },
+        files={"file": ("big.pdf", b"%PDF-1.7\n%sample", "application/pdf")},
+    )
+
+    assert response.status_code == 422
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_upload_maps_deleted_mismatch_and_ownership_conflicts(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.persistence.errors import (
+        BoardMismatchError,
+        DocumentDeletedError,
+        ProcessingOwnershipLostError,
+    )
+
+    for exc, expected_code in (
+        (DocumentDeletedError("deleted"), 404),
+        (BoardMismatchError("wrong board"), 404),
+        (ProcessingOwnershipLostError("stale generation"), 409),
+    ):
+        monkeypatch.setattr(
+            documents_api,
+            "ingest_file_to_storage",
+            lambda _exc=exc, **_kw: (_ for _ in ()).throw(_exc),
+        )
+        res = _upload(api_client, "policy.txt", b"hello")
+        assert res.status_code == expected_code
+
+
+def test_list_preview_chunks_and_delete_document_endpoints(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.persistence.document_storage import ChunkPreviewRecord, DocumentRecord
+
+    doc_id = UUID("55555555-5555-4555-8555-555555555555")
+    gen_id = UUID("66666666-6666-4666-8666-666666666666")
+    record = DocumentRecord(
+        id=str(doc_id),
+        board_id=str(_BOARD_ID),
+        uploaded_by=str(_UPLOADER_ID),
+        file_name="srs.md",
+        storage_key="private://r2-key",
+        mime_type="text/markdown",
+        file_size=512,
+        checksum="sha256",
+        status="FAILED",
+        processing_token="secret-token",
+        processing_generation=str(gen_id),
+        chunk_count=0,
+        metadata={"error_message": "Page limit exceeded"},
+    )
+
+    class FakeStorage:
+        def list_documents_by_board(self, board_id, *, status=None):
+            assert board_id == _BOARD_ID
+            return [record]
+
+        def list_document_chunks(self, document_id, board_id, *, limit=50, offset=0):
+            if document_id != doc_id or board_id != _BOARD_ID:
+                return None
+            return (
+                record,
+                2,
+                [ChunkPreviewRecord("chunk-1", 0, "Chunk body", 1, 0, 10)],
+            )
+
+        def soft_delete_document(self, document_id, board_id):
+            if document_id != doc_id or board_id != _BOARD_ID:
+                return None
+            return 2
+
+    monkeypatch.setattr(documents_api, "DocumentStorage", FakeStorage)
+
+    list_res = api_client.get(
+        f"/v1/documents?board_id={_BOARD_ID}",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+    )
+    assert list_res.status_code == 200
+    body = list_res.json()
+    assert len(body["documents"]) == 1
+    assert body["documents"][0]["error_message"] == "Page limit exceeded"
+    assert body["documents"][0]["processing_generation"] == str(gen_id)
+    assert "private://r2-key" not in list_res.text
+    assert "secret-token" not in list_res.text
+
+    chunks_res = api_client.get(
+        f"/v1/documents/{doc_id}/chunks?board_id={_BOARD_ID}&limit=10&offset=0",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+    )
+    assert chunks_res.status_code == 200
+    assert chunks_res.json()["total_chunks"] == 2
+    assert chunks_res.json()["chunks"][0]["chunk_id"] == "chunk-1"
+
+    other_board = "99999999-9999-4999-8999-999999999999"
+    assert (
+        api_client.get(
+            f"/v1/documents/{doc_id}/chunks?board_id={other_board}",
+            headers={"Authorization": f"Bearer {_API_KEY}"},
+        ).status_code
+        == 404
+    )
+
+    del_res = api_client.delete(
+        f"/v1/documents/{doc_id}?board_id={_BOARD_ID}",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json() == {
+        "document_id": str(doc_id),
+        "deleted": True,
+        "chunks_deleted": 2,
+    }
