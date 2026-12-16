@@ -29,6 +29,7 @@ from src.persistence.errors import (
     StorageValidationError,
 )
 from src.persistence.postgres import connect_pgvector
+from src.retrieval.metadata import DEFAULT_EMBEDDING_FINGERPRINT
 
 if TYPE_CHECKING:
     from src.documents.models import (
@@ -211,7 +212,8 @@ class DocumentStorage:
                         ) VALUES (
                             %(id)s, %(board_id)s, %(uploaded_by)s, %(file_name)s,
                             %(storage_key)s, %(mime_type)s, %(file_size)s,
-                            %(checksum)s, %(status)s, %(token)s, '{}'::jsonb
+                            %(checksum)s, %(status)s::"DocumentStatus",
+                            %(token)s, '{}'::jsonb
                         )
                         ON CONFLICT (id) DO NOTHING
                         RETURNING id;
@@ -258,10 +260,7 @@ class DocumentStorage:
                             f"{existing_board}, cannot claim for board {board_str}."
                         )
 
-                    if (
-                        existing_status == DocumentStatus.PROCESSING
-                        and not reclaim
-                    ):
+                    if existing_status == DocumentStatus.PROCESSING and not reclaim:
                         raise DocumentProcessingConflictError(
                             f"Document {target_id_str} is currently in "
                             f"{DocumentStatus.PROCESSING} status. "
@@ -272,7 +271,7 @@ class DocumentStorage:
                     cur.execute(
                         """
                         UPDATE documents
-                        SET status = %(status)s,
+                        SET status = %(status)s::"DocumentStatus",
                             processing_token = %(token)s,
                             file_name = %(file_name)s,
                             storage_key = %(storage_key)s,
@@ -442,6 +441,7 @@ class DocumentStorage:
 
                     merged_metadata = {
                         **existing_meta,
+                        **DEFAULT_EMBEDDING_FINGERPRINT.as_metadata(),
                         "model_id": embedded_doc.model_name,
                         "model_revision": embedded_doc.model_revision,
                         "dimension": embedded_doc.dimension,
@@ -450,6 +450,16 @@ class DocumentStorage:
                         "chunking_version": embedded_doc.chunking_version,
                         "total_tokens": embedded_doc.total_tokens,
                         "total_chunks": embedded_doc.total_chunks,
+                        **{
+                            key: embedded_doc.chunking_config[key]
+                            for key in (
+                                "tokenizer_name",
+                                "tokenizer_revision",
+                                "chunk_size",
+                                "chunk_overlap",
+                            )
+                            if key in embedded_doc.chunking_config
+                        },
                         **(extra_metadata or {}),
                     }
 
@@ -496,7 +506,7 @@ class DocumentStorage:
                     cur.execute(
                         """
                         UPDATE documents
-                        SET status = %(status)s,
+                        SET status = %(status)s::"DocumentStatus",
                             processing_token = NULL,
                             file_name = %(file_name)s,
                             storage_key = %(storage_key)s,
@@ -504,6 +514,7 @@ class DocumentStorage:
                             file_size = %(file_size)s,
                             checksum = %(checksum)s,
                             metadata = %(metadata)s::jsonb,
+                            chunk_count = %(chunk_count)s,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = %(id)s;
                         """,
@@ -516,6 +527,7 @@ class DocumentStorage:
                             "file_size": file_validation.file_size_bytes,
                             "checksum": file_validation.sha256,
                             "metadata": json.dumps(merged_metadata),
+                            "chunk_count": embedded_doc.total_chunks,
                         },
                     )
         except psycopg.Error as exc:
@@ -578,7 +590,7 @@ class DocumentStorage:
                     cur.execute(
                         """
                         UPDATE documents
-                        SET status = %(status)s,
+                        SET status = %(status)s::"DocumentStatus",
                             processing_token = NULL,
                             metadata = %(metadata)s::jsonb,
                             updated_at = CURRENT_TIMESTAMP

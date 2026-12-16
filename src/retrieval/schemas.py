@@ -89,7 +89,7 @@ class FusedChunk:
 
 @dataclass(frozen=True)
 class RerankedChunk:
-    """A fused source record with its raw cross-encoder score."""
+    """Compatibility projection: rerank_score is an alias of the RRF score."""
 
     source: SourceChunk
     rerank_score: float

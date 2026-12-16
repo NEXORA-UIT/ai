@@ -31,6 +31,7 @@ from src.agent.runner import (
 )
 from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
 from src.agent.tools import TOOL_NAME, check_board_scope, tool_schema, validate_query
+from src.persistence.board_index import board_kb_operation
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
@@ -143,6 +144,7 @@ def _resolve_board_provider() -> BoardDataProvider | None:
     return None
 
 
+@board_kb_operation
 def chat_with_agent(
     question: str,
     board_id: str | UUID,

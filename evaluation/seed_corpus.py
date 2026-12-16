@@ -363,7 +363,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from src.embedding.embedder import BgeM3Embedder
+    from src.embedding.runtime import close_default_embedder, get_default_embedder
 
     database_url = os.environ.get("TEST_DATABASE_URL", "")
     try:
@@ -373,10 +373,12 @@ def main() -> None:
             expected_database_name=args.expected_database_name,
             allow_test_seed=args.allow_test_seed,
             dataset_path=args.dataset,
-            embedder=BgeM3Embedder(),
+            embedder=get_default_embedder(),
         )
     except Exception as exc:
         parser.error(str(exc))
+    finally:
+        close_default_embedder()
     chunk_count = sum(len(document["chunks"]) for document in documents)
     print(f"Seeded {len(documents)} evaluation documents and {chunk_count} chunks.")
 

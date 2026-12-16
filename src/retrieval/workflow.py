@@ -7,6 +7,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.retrieval.hybrid import search_candidates
 from src.retrieval.ranking import fuse_candidates, rerank_fused_candidates
 from src.retrieval.schemas import FusedChunk, RerankedChunk
@@ -14,7 +15,6 @@ from src.retrieval.schemas import FusedChunk, RerankedChunk
 if TYPE_CHECKING:
     from src.embedding.embedder import Embedder
     from src.persistence.postgres import ConnectionProvider
-    from src.reranking.cross_encoder import Reranker
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,7 @@ class HybridSearchResult:
     bm25_corpus_size: int | None
 
 
+@board_kb_operation
 def retrieve_hybrid(
     question: str,
     board_id: str | UUID,
@@ -34,7 +35,7 @@ def retrieve_hybrid(
     run_rerank: bool = True,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> HybridSearchResult:
     """Run the hybrid stages used by search, answering and evaluation."""
     result = search_candidates(

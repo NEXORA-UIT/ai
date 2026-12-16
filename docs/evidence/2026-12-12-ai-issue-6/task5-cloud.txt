@@ -1,0 +1,12 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- <repo>\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: <repo>
+configfile: pyproject.toml
+plugins: anyio-4.15.1
+collecting ... collected 2 items
+
+tests/embedding/test_gemini_cloud.py::test_real_gemini_document_and_query_vectors PASSED [ 50%]
+tests/ingestion/workflow/test_pipeline_smoke_db.py::test_real_gemini_tika_board_reindex PASSED [100%]
+
+============================== 2 passed in 7.17s ==============================

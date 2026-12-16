@@ -1,75 +1,86 @@
-"""End-to-end smoke test verifying pipeline integration with real services."""
+"""Opt-in full Gemini/Tika/reindex smoke on actual Backend Prisma schema."""
 
+import hashlib
+import json
 import os
-import uuid
+from pathlib import Path
 
 import pytest
 
-from src.ingestion.pipeline import ingest_file_to_storage
-from src.persistence.document_storage import DocumentStorage
-from src.persistence.probe import probe_pgvector
+from src.embedding.gemini import GeminiEmbedder
+from src.ingestion.reindex import reindex_board
 from src.retrieval import search_documents
+from tests.ingestion.fixtures import create_sample_docx, create_sample_multipage_pdf
+from tests.persistence.test_board_index_prisma import (
+    prisma_index_database as prisma_index_database,
+)
+
+pytestmark = [pytest.mark.cloud, pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.fixture(autouse=True)
-def require_smoke_prerequisites() -> None:
-    """Verify live smoke prerequisites at test execution time."""
-    if os.environ.get("RUN_REAL_MODEL") != "1":
-        pytest.skip("Smoke test requires RUN_REAL_MODEL=1")
-    db_url = os.environ.get("TEST_DATABASE_URL")
-    if not db_url:
-        pytest.skip("Smoke test requires TEST_DATABASE_URL")
-    probe_pgvector(db_url)
-
-
-@pytest.mark.integration
-@pytest.mark.real_model
-def test_end_to_end_smoke_ingestion():
-    fixture_path = "tests/fixtures/synthetic_smoke_doc.txt"
-    assert os.path.exists(fixture_path)
-
-    db_url = os.environ["TEST_DATABASE_URL"]
-    storage = DocumentStorage(database_url=db_url)
-
-    board_id = uuid.uuid4()
-    user_id = uuid.uuid4()
-
-    doc_id, emb_doc = ingest_file_to_storage(
-        file_path=fixture_path,
-        board_id=board_id,
-        uploaded_by=user_id,
-        storage=storage,
-    )
-
+def test_real_gemini_tika_board_reindex(prisma_index_database, tmp_path):
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        pytest.skip("GEMINI_API_KEY is required for live reindex smoke")
+    storage, board, other, _, seed = prisma_index_database
+    entries = []
+    for name, create in [
+        ("guide.docx", create_sample_docx),
+        ("architecture.pdf", create_sample_multipage_pdf),
+    ]:
+        path = create(tmp_path / name)
+        doc_id, _ = seed(metadata={"model_id": "BAAI/bge-m3"})
+        with storage.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE documents SET file_name=%s, storage_key=%s,
+                    file_size=%s, checksum=%s, mime_type=%s WHERE id=%s
+            """,
+                (
+                    name,
+                    f"attachment://cloud-smoke/{doc_id}",
+                    path.stat().st_size,
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "application/pdf"
+                    if name.endswith("pdf")
+                    else (
+                        "application/vnd.openxmlformats-officedocument."
+                        "wordprocessingml.document"
+                    ),
+                    doc_id,
+                ),
+            )
+        entries.append({"document_id": doc_id, "path": str(path)})
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"documents": entries}), encoding="utf-8")
+    embedder = GeminiEmbedder()
     try:
-        # Read back from database
-        stored = storage.get_document_with_chunks(doc_id)
-        assert stored is not None
-        assert stored.document.status == "READY"
-        assert stored.document.file_name == "synthetic_smoke_doc.txt"
-        assert len(stored.chunks) == emb_doc.total_chunks
-        assert stored.document.metadata.get("model_id") == "BAAI/bge-m3"
-
-        first_chunk = stored.chunks[0]
-        assert len(first_chunk.embedding) == 1024
-        assert first_chunk.content.startswith("DỰ ÁN NEXORA")
-
-        # Retrieve the ingested evidence using real BGE-M3 and CPU reranking.
-        question = "Dự án Nexora quản lý công việc như thế nào?"
-        result = search_documents(question, board_id, storage=storage)
-        assert result.chunks
-        assert {chunk.document_id for chunk in result.chunks} == {doc_id}
-        assert all(
-            chunk.file_name == "synthetic_smoke_doc.txt" for chunk in result.chunks
+        result = reindex_board(board, manifest, storage=storage, embedder=embedder)
+        assert result.succeeded == 2 and result.failed_document_id is None
+        for question, expected_name, expected_content in [
+            ("Apache Tika", "guide.docx", "Trích xuất bằng Apache Tika"),
+            (
+                "Kien truc AI Ingestion pipeline",
+                "architecture.pdf",
+                "Kien truc AI Ingestion pipeline",
+            ),
+        ]:
+            hits = search_documents(
+                question, board, top_k=2, storage=storage, embedder=embedder
+            ).chunks
+            assert any(
+                hit.file_name == expected_name and expected_content in hit.content
+                for hit in hits
+            )
+            assert {hit.document_id for hit in hits} <= {
+                e["document_id"] for e in entries
+            }
+        assert (
+            search_documents(
+                "Apache Tika", other, storage=storage, embedder=embedder
+            ).chunks
+            == ()
         )
-        other_board = search_documents(question, uuid.uuid4(), storage=storage)
-        assert other_board.chunks == ()
+        for entry in entries:
+            assert Path(entry["path"]).is_file()
     finally:
-        # Cleanup test document
-        conn = storage.get_connection()
-        try:
-            with conn:
-                with conn.cursor() as cur:
-                    cur.execute("DELETE FROM documents WHERE id = %s;", (doc_id,))
-        finally:
-            conn.close()
+        embedder.close()

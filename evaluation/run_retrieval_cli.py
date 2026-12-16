@@ -10,12 +10,11 @@ from uuid import UUID
 
 from evaluation.adapters import build_retrieval_variants
 from evaluation.manifest import EvaluationDataset, load_evaluation_dataset
-from evaluation.run_retrieval import RerankerProfile, run_retrieval
+from evaluation.run_retrieval import run_retrieval
 from evaluation.schemas import DatasetKind
-from src.embedding.embedder import BgeM3Embedder
+from src.embedding.runtime import close_default_embedder, get_default_embedder
 from src.persistence.document_storage import DocumentStorage
-from src.reranking.config import get_rerank_candidate_limit
-from src.reranking.cross_encoder import get_default_reranker
+from src.retrieval.metadata import DEFAULT_EMBEDDING_FINGERPRINT
 
 
 def validate_test_database_target(
@@ -101,6 +100,15 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         dataset = load_evaluation_dataset(args.dataset)
+        fingerprint = DEFAULT_EMBEDDING_FINGERPRINT
+        if (dataset.embedding_model_id, dataset.embedding_revision) != (
+            fingerprint.model_id,
+            fingerprint.model_revision,
+        ):
+            raise ValueError(
+                "Freeze a Gemini corpus before benchmarking; "
+                "legacy dataset fingerprints cannot be relabeled"
+            )
         if (
             dataset.kind is DatasetKind.SYNTHETIC_CORRECTNESS
             and not args.allow_synthetic_correctness
@@ -115,11 +123,9 @@ def main(argv: list[str] | None = None) -> None:
         )
         storage = DocumentStorage(database_url=database_url)
         _verify_database_and_seed(storage, database_name, dataset)
-        reranker = get_default_reranker()
         variants = build_retrieval_variants(
-            embedder=BgeM3Embedder(),
+            embedder=get_default_embedder(),
             storage=storage,
-            reranker=reranker,
         )
         report = run_retrieval(
             args.dataset,
@@ -127,18 +133,11 @@ def main(argv: list[str] | None = None) -> None:
             k=args.k,
             candidate_k=args.candidate_k,
             output_dir=args.output_dir,
-            reranker_profile=RerankerProfile(
-                model_id=reranker.model_id,
-                model_revision=reranker.model_revision,
-                candidate_limit=min(
-                    args.candidate_k, get_rerank_candidate_limit(top_k=args.k)
-                ),
-                max_length=reranker.max_length,
-                explicit_warmup=False,
-            ),
         )
     except Exception as exc:
         parser.error(str(exc))
+    finally:
+        close_default_embedder()
     print(
         f"Wrote {report.dataset_kind.value} A/B/C report for "
         f"{report.dataset_version} to {args.output_dir.resolve()}"

@@ -18,7 +18,7 @@ from evaluation.schemas import DatasetKind, GoldenCase, RetrievalFailure
 VARIANTS: dict[str, str] = {
     "A": "Dense-only",
     "B": "Hybrid+RRF",
-    "C": "Hybrid+RRF+Reranker",
+    "C": "Hybrid+RRF top-k (compatibility)",
 }
 _MAX_FINAL_K = 5
 _MAX_CANDIDATE_K = 20

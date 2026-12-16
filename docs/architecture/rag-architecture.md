@@ -1,77 +1,62 @@
 # Nexora RAG Architecture
 
-The AI repository provides an internal FastAPI demo with `/health`,
-`POST /v1/documents`, `POST /v1/search`, and `POST /v1/answer`. The document
-route stages a local file and ingests it synchronously. Search and answer use
-Board-scoped data from PostgreSQL. Docker Compose runs Uvicorn, Apache Tika,
-and a dedicated development database for the Swagger demo.
+FastAPI is an internal service behind Express. Express authenticates users,
+authorizes Board access, owns original file storage and Prisma migrations.
+AI uses the same PostgreSQL17/pgvector database and performs synchronous
+extraction, chunking, embedding and retrieval. AI #6 does not add a background
+worker or implement the Backend KB lifecycle proxy.
 
-Express remains responsible for user authorization and the public API.
-The Redis/BullMQ worker and Express integration described below are the
-target deployment flow. The internal demo routes accept a service key.
+## Ingestion
 
-## Components and responsibilities
+PDF/DOCX bytes go through Apache Tika; TXT/MD are decoded as strict UTF-8.
+The cleaner preserves Unicode and verified page/character offsets. cl100k_base
+counts content tokens (512 target,64 overlap). Gemini document embeddings use
+`gemini-embedding-001`, RETRIEVAL_DOCUMENT,1024 dimensions and L2 normalization.
+No torch/Hugging Face weights, local tokenizer model, or cross-encoder is used.
+Only429/5xx are retried with bounded backoff; there is no embedding-model fallback.
 
-| Component | Agreed responsibility |
-| --- | --- |
-| Frontend | Calls the public Express API; does not call the AI service directly. |
-| Express | Authenticates users, authorizes access by Board, owns the public API, uploads files to R2, manages document metadata and Prisma migrations, enqueues ingestion through BullMQ, and connects to FastAPI for RAG queries. |
-| Python Worker | Independent BullMQ consumer for RAG jobs; reads documents, runs ingestion, and writes vector data. No intermediate Node.js RAG worker is needed. |
-| FastAPI | Retrieves information within a Board's scope and generates answers from documents with source references. |
-| Shared infrastructure | PostgreSQL + pgvector stores vectors; Redis + BullMQ carries background work. |
+Claim/token ownership and final chunk replacement use short transactions; no
+transaction stays open during Tika/cloud calls. The final transaction checks the
+processing token, replaces chunks and metadata, updates chunk_count, and sets
+READY. Original source identity is preserved when reindexing an existing record.
 
-The backend's existing Node.js workers continue to handle other jobs; they are not part of RAG ingestion.
+## Retrieval
 
-## Source layout
+Express supplies an authorized Board ID. Gemini queries use RETRIEVAL_QUERY
+with the same model/dimension. Dense cosine and BM25 use the same eligibility:
+Board, READY, deleted_at IS NULL, full provider/model/task/tokenizer/chunk fingerprint.
+RRF (k60) fuses at most20 candidates; deterministic top-k is at most5. Legacy
+`rerank_score` is an alias of RRF score; no cross-encoder is called. Legacy
+injected reranker arguments remain accepted and ignored for caller compatibility.
 
-- `src/api/` owns HTTP contracts. `src/main.py` assembles the FastAPI app and
-  controls warmup.
-- `src/ingestion/` owns file processing. `src/documents/` defines the document
-  models and status used by ingestion, embeddings, and persistence.
-- `src/persistence/` owns PostgreSQL errors, scoped reads, and transactional
-  writes. Both retrieval and ingestion use it.
-- `src/retrieval/` owns the hybrid workflow shared by the API and evaluation.
-  `src/answering/` turns retrieved evidence into answers and citations.
-  `src/providers/deepseek/` handles the provider protocol and transport.
-- `scripts/ingestion/` holds local commands. `scripts/db/bootstrap.py` checks
-  the connected database name before applying the dev schema fixture.
-  `evaluation/` holds the datasets, metrics, and reports.
+Generation/agent provider migration is a separate issue. Existing answer clients
+consume grounded source records and verified citation IDs; #6 does not silently
+switch the chat provider.
 
-See the [README](../../README.md#repository-map) for the full source map.
+## Board maintenance
 
-## Target ingestion flow
+`scripts.db.reindex_board` requires a complete manifest of original local exports
+for one board. `--check` is read-only and does not call Gemini. Execution holds a
+session advisory exclusive lock, smoke-checks the model, marks all documents
+pending, ingests sequentially, then marks all complete in one transaction only
+after READY/fingerprint/count verification. A failed run remains pending after
+lock release or process restart; rerun explicitly. Source files are never removed.
 
-The frontend sends a document to Express. Express checks authorization, manages the file and metadata, then queues background work through BullMQ. The Python Worker reads the document, creates chunks and embeddings using **BAAI/bge-m3**, then writes data to PostgreSQL + pgvector using psycopg 3. Ingestion must handle failures and retries safely. When a document is reprocessed, an older result must not overwrite the new one. Queue messages must not contain secrets or large document contents.
+Normal KB operations hold a shared lock and check durable markers. While paused,
+the API returns503/KB_REINDEXING; legacy READY embeddings return503/KB_REINDEX_REQUIRED.
+Other boards and card APIs remain available. Backend mutations must honor the
+same connection/lock/marker contract before modifying source files or records.
 
-## Target retrieval and answer flow
+## Runtime and validation
 
-The frontend sends a question through Express. Express handles authentication and Board-level authorization before connecting to FastAPI. FastAPI retrieves only data in the authorized Board scope and generates an answer with references to the source documents. The Worker and FastAPI must use the same BGE-M3 configuration so document and query embeddings are compatible.
+Compose starts AI and Tika only; configure an existing Prisma-migrated shared DB.
+Import/health does not create a Gemini client or require a key; optional paid
+warmup is off by default. The default suite never enables cloud just because a
+key exists. Live smoke requires RUN_CLOUD_TESTS=1 and uses generated sample files
+with an isolated Prisma-migrated DB. Frozen legacy evaluation corpora retain their
+fingerprints/checksums; Gemini benchmark corpora require a new reviewed freeze.
+Variant C is now an RRF top-k compatibility alias.
 
-## Agreed technology stack
-
-| Area | Technology |
-| --- | --- |
-| Runtime/API | Python 3.12, FastAPI, Uvicorn |
-| Background ingestion (planned) | Python BullMQ worker, Redis + BullMQ |
-| Embeddings | BAAI/bge-m3, dense vectors with **1024 dimensions** |
-| Vector database | PostgreSQL + pgvector; Python uses psycopg 3, with no added ORM |
-| Retrieval | Exact cosine dense search, `rank-bm25`, RRF, BGE CPU reranking |
-| Generation | DeepSeek JSON completion and evidence-backed citation IDs |
-| Evaluation | A/B/C harness with optional Langfuse traces |
-
-Dense and sparse reads share one PostgreSQL eligibility predicate for Board,
-READY status, and embedding fingerprint. Evaluation and the API share the
-candidate, fusion, and reranking stages. The default shortlist is five
-candidates. Set `AI_RERANK_MAX_LENGTH=192` for the optional CPU profile.
-Full chunk text is retained for citations and generation.
-
-## Decisions for implementation phases
-
-- Ingestion: queue/job names, payload, retry/backoff policy, and coordination between writes and enqueueing.
-- Express ↔ FastAPI communication: route, DTO, internal authentication, response format, and whether to use streaming/SSE.
-- Source references: citation structure and how document positions are represented.
-- Data: processing states, prevention of stale results, chunk/vector schema, index, and concrete migrations.
-- Embeddings: BGE-M3 runtime, batching, caching, and operational configuration. The model and 1024-dimensional output are already agreed.
-- Generation and evaluation: specific LLM, dataset, metrics, and quality thresholds.
-
-Agree on these details when ingestion and retrieval/generation begin, including any required changes in both repositories.
+See [testing](../guides/testing.md), [embedding](../guides/ingestion/embedding.md),
+[approved spec](../superpowers/specs/2026-12-12-ai-issue-6-gemini-embedding-design.md)
+and [Backend handover](../handovers/2026-12-12-ai-issue-6-backend.md).

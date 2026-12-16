@@ -12,14 +12,18 @@ import time
 from pathlib import Path
 
 from scripts.ingestion.preview_output import PreviewResult, render_preview
+from scripts.local_env import load_local_env
 from src.embedding.config import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_DENSE_DIMENSION,
-    DEFAULT_DEVICE,
 )
+from src.embedding.runtime import close_default_embedder
 from src.ingestion.chunking.chunker import chunk_document
 from src.ingestion.chunking.config import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE
-from src.ingestion.chunking.tokenizer import BgeM3Tokenizer, WhitespaceTokenCounter
+from src.ingestion.chunking.tokenizer import (
+    TiktokenTokenCounter,
+    WhitespaceTokenCounter,
+)
 from src.ingestion.exceptions import IngestionError
 from src.ingestion.extraction.tika_client import (
     DEFAULT_TIKA_ENDPOINT,
@@ -83,21 +87,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--whitespace-tokenizer",
         action="store_true",
-        help="Use fast whitespace tokenizer for testing/offline mode instead of BGE-M3",
+        help="Use whitespace for testing/offline mode instead of cl100k_base",
     )
     parser.add_argument(
         "--embed",
         action="store_true",
         help=(
-            "Enable dense embedding preview with BAAI/bge-m3 "
+            "Enable dense embedding preview with Gemini gemini-embedding-001 "
             "(automatically enables chunking)"
         ),
-    )
-    parser.add_argument(
-        "--device",
-        choices=[DEFAULT_DEVICE, "cuda"],
-        default=DEFAULT_DEVICE,
-        help="Device for embedding inference (default: cpu)",
     )
     parser.add_argument(
         "--batch-size",
@@ -125,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
     args = _build_parser().parse_args(argv)
+    load_local_env(Path(__file__).resolve().parents[2] / ".env")
 
     # Early validation of embedding and chunking parameters
     # before invoking external services
@@ -136,17 +135,6 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        if args.device == "cuda":
-            import torch
-
-            if not torch.cuda.is_available():
-                print(
-                    "[ERROR] CUDA was explicitly requested (--device cuda), but "
-                    "torch.cuda.is_available() is False. "
-                    "Nexora does not fall back silently.",
-                    file=sys.stderr,
-                )
-                return 1
 
     if args.chunk:
         if args.chunk_size < 1:
@@ -188,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             tokenizer = (
                 WhitespaceTokenCounter()
                 if args.whitespace_tokenizer
-                else BgeM3Tokenizer()
+                else TiktokenTokenCounter()
             )
             chunked = chunk_document(
                 cleaned_doc=cleaned,
@@ -205,11 +193,10 @@ def main(argv: list[str] | None = None) -> int:
     encode_time = 0.0
     if args.embed and chunked:
         try:
-            from src.embedding.embedder import BgeM3Embedder
+            from src.embedding.runtime import get_default_embedder
 
             t0 = time.perf_counter()
-            embedder = BgeM3Embedder(device=args.device, batch_size=args.batch_size)
-            embedder.load_model()
+            embedder = get_default_embedder()
             t1 = time.perf_counter()
             model_load_time = t1 - t0
 
@@ -221,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"[ERROR] Embedding failed: {exc}", file=sys.stderr)
             return 1
+        finally:
+            close_default_embedder()
 
     render_preview(
         args,

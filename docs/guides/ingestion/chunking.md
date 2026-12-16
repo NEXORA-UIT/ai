@@ -1,3 +1,5 @@
+> Cập nhật AI #6: tokenizer runtime là tiktoken `cl100k_base` (không thêm special tokens), chunk512/overlap64. Các số đo BGE bên dưới là tham chiếu thiết kế cũ; xem [embedding hiện tại](embedding.md) và [spec đã duyệt](../../superpowers/specs/2026-12-12-ai-issue-6-gemini-embedding-design.md).
+
 # Hướng Dẫn RAG Chunking (Cắt Đoạn) Với Tokenizer BGE-M3 (Nexora AI)
 
 Tài liệu này mô tả chi tiết kiến trúc, cấu hình và cách vận hành bước **Recursive Chunking** trong repository `ai`.

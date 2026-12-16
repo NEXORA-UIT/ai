@@ -13,6 +13,7 @@ from src.answering.answer import (
     answer_with_sources,
 )
 from src.answering.schemas import AnswerResult, GroundedPrompt
+from src.persistence.board_index import BoardIndexError, board_kb_operation
 from src.persistence.errors import DatabaseConnectionError
 from src.retrieval.schemas import RerankedChunk
 
@@ -49,6 +50,7 @@ def _retrieve_evidence(
     )
 
 
+@board_kb_operation
 def answer_question(
     question: str, board_id: UUID, *, top_k: int, candidate_k: int
 ) -> AnswerResult:
@@ -57,7 +59,7 @@ def answer_question(
         evidence = _retrieve_evidence(
             question, board_id, top_k=top_k, candidate_k=candidate_k
         )
-    except DatabaseConnectionError:
+    except (DatabaseConnectionError, BoardIndexError):
         raise
     except Exception as exc:
         raise AnswerRetrievalError("Answer retrieval failed") from exc

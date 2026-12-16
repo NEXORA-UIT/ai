@@ -45,7 +45,7 @@ def _request(variant: str, candidate_k: int) -> RetrievalRequest:
     )
 
 
-def test_adapters_use_dense_sparse_rrf_and_reranker_without_copying_ranking(
+def test_adapters_share_dense_sparse_and_rrf_without_cross_encoder(
     monkeypatch,
 ) -> None:
     embedder = _Embedder()
@@ -56,15 +56,17 @@ def test_adapters_use_dense_sparse_rrf_and_reranker_without_copying_ranking(
         "dense": [],
         "sparse": [],
         "rrf": [],
-        "rerank": [],
     }
     dense_hit = SimpleNamespace(chunk_id="dense-1")
     sparse_hit = SimpleNamespace(source=SimpleNamespace(chunk_id="sparse-1"))
-    fused_hit = SimpleNamespace(source=SimpleNamespace(chunk_id="fused-1"))
-    reranked_hit = SimpleNamespace(
+    fused_hit = SimpleNamespace(
         source=SimpleNamespace(
-            chunk_id="reranked-1", board_id=_request("C", 20).case.board_id
-        )
+            chunk_id="fused-1",
+            board_id=_request("C", 20).case.board_id,
+            document_id="doc-1",
+            chunk_index=0,
+        ),
+        rrf_score=0.03,
     )
 
     def fake_dense(vector, board_id, **kwargs):
@@ -79,18 +81,19 @@ def test_adapters_use_dense_sparse_rrf_and_reranker_without_copying_ranking(
         calls["rrf"].append((candidates, kwargs["top_k"]))
         return [fused_hit]
 
-    def fake_rerank(question, candidates, **kwargs):
-        calls["rerank"].append((question, candidates, kwargs["top_k"]))
-        return [reranked_hit]
-
     monkeypatch.setattr(candidates, "search_by_vector", fake_dense)
     monkeypatch.setattr(
         candidates, "search_sparse_with_stats", fake_sparse, raising=False
     )
     monkeypatch.setattr(ranking, "fuse_rrf", fake_rrf)
-    monkeypatch.setattr(ranking, "rerank_chunks", fake_rerank)
     storage = object()
-    variants = adapters.build_retrieval_variants(embedder=embedder, storage=storage)
+    from unittest.mock import MagicMock
+
+    cross_encoder = MagicMock()
+    cross_encoder.score_pairs.side_effect = AssertionError("Cross encoder is disabled")
+    variants = adapters.build_retrieval_variants(
+        embedder=embedder, storage=storage, reranker=cross_encoder
+    )
 
     dense = variants["A"](_request("A", 3))
     hybrid = variants["B"](_request("B", 20))
@@ -107,14 +110,14 @@ def test_adapters_use_dense_sparse_rrf_and_reranker_without_copying_ranking(
 
     assert dense.chunk_ids == ("dense-1",)
     assert hybrid.chunk_ids == ("fused-1",)
-    assert reranked.chunk_ids == ("reranked-1",)
+    assert reranked.chunk_ids == ("fused-1",)
     assert reranked.chunk_ids == tuple(hit.source.chunk_id for hit in evidence)
     assert hybrid.bm25_corpus_size == reranked.bm25_corpus_size == 9
     assert calls["dense"][0][2] == 3
     assert [item[2] for item in calls["dense"][1:]] == [20, 20, 20]
     assert [item[2] for item in calls["sparse"]] == [20, 20, 20]
     assert [item[1] for item in calls["rrf"]] == [20, 20, 20]
-    assert [item[2] for item in calls["rerank"]] == [3, 3]
+    cross_encoder.score_pairs.assert_not_called()
     assert len(embedder.calls) == 4
     assert set(dense.stage_latencies_ms) == {"embedding", "dense"}
     assert {"dense", "bm25", "rrf"}.issubset(hybrid.stage_latencies_ms)

@@ -7,8 +7,8 @@ import sys as _sys
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.persistence.postgres import ConnectionProvider
-from src.reranking.cross_encoder import Reranker
 from src.retrieval.config import (
     DEFAULT_CANDIDATE_K,
     DEFAULT_SEARCH_TOP_K,
@@ -52,6 +52,7 @@ def _validate_inputs(
     return board_uuid
 
 
+@board_kb_operation
 def retrieve_reranked_chunks(
     question: str,
     board_id: str | UUID,
@@ -60,7 +61,7 @@ def retrieve_reranked_chunks(
     candidate_k: int = DEFAULT_CANDIDATE_K,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> list[RerankedChunk]:
     """Return scoped evidence with database-backed provenance for generation."""
     board_uuid = _validate_inputs(question, board_id, top_k, candidate_k)
@@ -86,6 +87,7 @@ def retrieve_reranked_chunks(
     return result.reranked
 
 
+@board_kb_operation
 def search_documents(
     question: str,
     board_id: str | UUID,
@@ -94,7 +96,7 @@ def search_documents(
     candidate_k: int = DEFAULT_CANDIDATE_K,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
-    reranker: Reranker | None = None,
+    reranker: object | None = None,
 ) -> SearchResult:
     """Retrieve and rerank public chunks for one caller-authorized Board scope.
 

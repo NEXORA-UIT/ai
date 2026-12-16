@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from src.persistence.board_index import board_kb_operation
 from src.persistence.chunk_reader import read_corpus_chunks
 from src.persistence.postgres import ConnectionProvider
 from src.retrieval.bm25 import rank_sparse, tokenize_lexical
@@ -70,6 +71,7 @@ def search_sparse(
     ).hits
 
 
+@board_kb_operation
 def search_sparse_with_stats(
     question: str,
     board_id: str | UUID,
