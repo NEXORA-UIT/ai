@@ -11,7 +11,7 @@ from google import genai
 
 from src.agent.runner import Message, ModelIncompleteError, ToolCall
 from src.agent.tools import TOOL_NAME, tool_schema
-from src.providers.gemini.client import GeminiLlmProvider
+from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL, GeminiLlmProvider
 from src.providers.llm.budget import LlmBudget
 from src.providers.llm.contracts import (
     LlmBudgetExceeded,
@@ -86,8 +86,10 @@ class Wire:
         self.clients.append(client)
         return client
 
-    def provider(self):
-        return GeminiLlmProvider(api_key="test-only", client_factory=self.factory)
+    def provider(self, model: str = DEFAULT_GEMINI_CHAT_MODEL):
+        return GeminiLlmProvider(
+            api_key="test-only", model=model, client_factory=self.factory
+        )
 
     def assert_closed(self):
         for client in self.clients:
@@ -113,13 +115,25 @@ def test_constructor_is_lazy():
     [
         {"api_key": ""},
         {"api_key": "test", "model": ""},
-        {"api_key": "test", "model": "gemini-2.5-flash"},
+        {"api_key": "test", "model": "other"},
+        {"api_key": "test", "model": "gemini-3.8/bad"},
         {"api_key": "test", "thinking_level": "invalid"},
     ],
 )
 def test_invalid_configuration_is_typed(kwargs):
     with pytest.raises(LlmConfigurationError):
         GeminiLlmProvider(**kwargs)
+
+
+@pytest.mark.parametrize("model", ["gemini-3.8-flash", "gemini-4-hydrogen"])
+def test_provider_targets_configured_gemini_model(model):
+    wire = Wire(response([{"text": "**Ready** [S1]"}]))
+    provider = wire.provider(model=model)
+    reply = RequestLlmSession(
+        ProviderFactory("gemini", lambda: provider), budget=LlmBudget(30)
+    ).complete(agent())
+    assert reply.text == "**Ready** [S1]"
+    assert wire.requests[0].url.path.endswith(f"/models/{model}:generateContent")
 
 
 def test_rag_wire_json_medium_and_single_attempt():
@@ -134,7 +148,9 @@ def test_rag_wire_json_medium_and_single_attempt():
     reply = complete(wire, request)
     assert json.loads(reply.text)["cited_chunk_ids"] == ["chunk-1"]
     sent = wire.requests[0]
-    assert sent.url.path.endswith("/models/gemini-4-hydrogen:generateContent")
+    assert sent.url.path.endswith(
+        f"/models/{DEFAULT_GEMINI_CHAT_MODEL}:generateContent"
+    )
     body = json.loads(sent.content)
     cfg = body["generationConfig"]
     # SDK 2.34 emits these proto field names; ProtoJSON accepts snake_case too.

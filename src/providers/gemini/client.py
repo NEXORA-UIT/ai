@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -20,6 +21,19 @@ from src.providers.llm.contracts import (
     LlmRequest,
     LlmTransportError,
 )
+
+DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.8-flash"
+_VALID_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def normalize_gemini_model(model: object) -> str:
+    """Validate and normalize the configured Gemini chat model name."""
+    if not isinstance(model, str):
+        raise LlmConfigurationError("invalid_provider_config")
+    normalized = model.strip()
+    if not _VALID_GEMINI_MODEL_RE.fullmatch(normalized):
+        raise LlmConfigurationError("invalid_provider_config")
+    return normalized
 
 
 def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
@@ -160,7 +174,7 @@ class GeminiLlmProvider:
         self,
         *,
         api_key: str,
-        model: str = "gemini-4-hydrogen",
+        model: str = DEFAULT_GEMINI_CHAT_MODEL,
         thinking_level: str = "medium",
         client_factory: Callable | None = None,
         diagnostics: bool | None = None,
@@ -168,13 +182,11 @@ class GeminiLlmProvider:
         if (
             not isinstance(api_key, str)
             or not api_key.strip()
-            or not isinstance(model, str)
-            or model.strip() != "gemini-4-hydrogen"
             or thinking_level not in ("low", "medium", "high", "xhigh")
         ):
             raise LlmConfigurationError("invalid_provider_config")
         self._api_key = api_key.strip()
-        self._model = model.strip()
+        self._model = normalize_gemini_model(model)
         self._thinking_level = thinking_level.upper()
         self._client_factory = client_factory or genai.Client
         if diagnostics is not None and not isinstance(diagnostics, bool):
@@ -203,6 +215,7 @@ class GeminiLlmProvider:
             kind=request.kind,
             thinking=self._thinking_level,
             timeout_seconds=timeout_seconds,
+            model=self._model,
         ) as diagnostic:
             return await self._generate(
                 request, timeout_seconds=timeout_seconds, diagnostic=diagnostic

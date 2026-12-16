@@ -80,10 +80,15 @@ class DiagnosticWire:
             assert client._api_client._async_httpx_client.is_closed
 
 
-def complete(wire, *, diagnostics=True, budget=30):
-    provider = GeminiLlmProvider(
-        api_key="APIKEY_SECRET", diagnostics=diagnostics, client_factory=wire.factory
-    )
+def complete(wire, *, diagnostics=True, budget=30, model=None):
+    kwargs = {
+        "api_key": "APIKEY_SECRET",
+        "diagnostics": diagnostics,
+        "client_factory": wire.factory,
+    }
+    if model is not None:
+        kwargs["model"] = model
+    provider = GeminiLlmProvider(**kwargs)
     return RequestLlmSession(
         ProviderFactory("gemini", lambda: provider), budget=LlmBudget(budget)
     ).complete(LlmRequest("agent", (Message("user", "PROMPT_SECRET"),)))
@@ -109,7 +114,9 @@ def test_success_logs_phases_but_never_content_or_secrets(caplog):
     log = logs[0]
     assert log["outcome"] == "success" and log["kind"] == "agent"
     assert log["http_status"] == 200
-    assert log["model"] == "gemini-4-hydrogen" and log["thinking"] == "MEDIUM"
+    from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
+
+    assert log["model"] == DEFAULT_GEMINI_CHAT_MODEL and log["thinking"] == "MEDIUM"
     assert 0 < log["timeout_ms"] <= 30000
     assert set(log["phase_ms"]) >= {
         "client_setup",
@@ -146,6 +153,14 @@ def test_http_failure_logs_typed_status_once_without_retry(caplog, status):
     assert "SDK_SECRET" not in caplog.text
     assert len(summaries(caplog)) == wire.calls == 1
     wire.assert_closed()
+
+
+def test_diagnostics_logs_configured_gemini_model(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    wire = DiagnosticWire(response([{"text": "ANSWER_SECRET"}]))
+    assert complete(wire, model="gemini-4-hydrogen").text == "ANSWER_SECRET"
+    log = summaries(caplog)[0]
+    assert log["model"] == "gemini-4-hydrogen"
 
 
 def test_budget_cancellation_logs_open_wait_phase_and_cleanup(caplog):
