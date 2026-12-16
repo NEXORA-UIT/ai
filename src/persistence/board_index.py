@@ -76,7 +76,7 @@ SELECT
 def board_kb_session(
     board_id: UUID | str,
     *,
-    mode: Literal["read", "reindex"] = "read",
+    mode: Literal["read", "reindex", "lifecycle"] = "read",
     storage: ConnectionProvider | None = None,
 ):
     """Use try-locks, short autocommit queries and finally cleanup, never wait."""
@@ -84,7 +84,7 @@ def board_kb_session(
         board_uuid = UUID(str(board_id))
     except (ValueError, TypeError, AttributeError):
         raise ValueError(BOARD_ID_INVALID_UUID) from None
-    if mode not in {"read", "reindex"}:
+    if mode not in {"read", "reindex", "lifecycle"}:
         raise ValueError("Invalid board index session mode")
     for lease in reversed(_leases.get()):
         if (
@@ -98,7 +98,7 @@ def board_kb_session(
             return
 
     connection = _connect_index(storage)
-    shared = "_shared" if mode == "read" else ""
+    shared = "_shared" if mode in {"read", "lifecycle"} else ""
     acquired = False
     lease = _Lease(board_uuid, mode, storage)
     token = None
@@ -111,7 +111,7 @@ def board_kb_session(
             if not row or row[0] is not True:
                 raise BoardIndexBusyError()
             acquired = True
-            if mode == "read":
+            if mode in {"read", "lifecycle"}:
                 cursor.execute(
                     _READINESS_SQL,
                     {
@@ -124,7 +124,7 @@ def board_kb_session(
                 pending, incompatible = cursor.fetchone()
                 if pending:
                     raise BoardIndexBusyError()
-                if incompatible:
+                if mode == "read" and incompatible:
                     raise BoardIndexRebuildRequiredError()
         token = _leases.set((*_leases.get(), lease))
         yield

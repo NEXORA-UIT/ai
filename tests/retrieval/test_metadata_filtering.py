@@ -74,9 +74,12 @@ def test_search_by_vector_binds_typed_fingerprint_before_order_and_limit() -> No
         normalized=True,
     )
 
-    assert module.search_by_vector(
-        _valid_vector(), _BOARD_A, fingerprint=fingerprint, storage=storage
-    ) == []
+    assert (
+        module.search_by_vector(
+            _valid_vector(), _BOARD_A, fingerprint=fingerprint, storage=storage
+        )
+        == []
+    )
 
     query, params = cursor.execute.call_args.args
     normalized_query = " ".join(query.split()).casefold()
@@ -134,13 +137,16 @@ def test_search_by_text_derives_fingerprint_from_selected_embedder(monkeypatch) 
     monkeypatch.setattr(dense, "search_by_vector", fake_search_by_vector)
     storage = object()
 
-    assert dense.search_by_text(
-        "test query",
-        _BOARD_A,
-        top_k=3,
-        embedder=FixedEmbedder(),
-        storage=storage,
-    ) == []
+    assert (
+        dense.search_by_text(
+            "test query",
+            _BOARD_A,
+            top_k=3,
+            embedder=FixedEmbedder(),
+            storage=storage,
+        )
+        == []
+    )
 
     assert captured["fingerprint"] == fingerprint_type(
         model_id="test/query-model",
@@ -201,9 +207,7 @@ def test_metadata_filters_incompatible_chunks_before_limit(retrieval_database) -
         query_vector,
         {**eligible_metadata, "normalized": False},
     )
-    seed_document(
-        _BOARD_A, "READY", "missing-metadata", query_vector, {}
-    )
+    seed_document(_BOARD_A, "READY", "missing-metadata", query_vector, {})
     seed_document(
         _BOARD_A,
         "READY",
@@ -211,9 +215,7 @@ def test_metadata_filters_incompatible_chunks_before_limit(retrieval_database) -
         query_vector,
         {**eligible_metadata, "dimension": "1024", "normalized": "true"},
     )
-    seed_document(
-        _BOARD_B, "READY", "board-b-decoy", query_vector, eligible_metadata
-    )
+    seed_document(_BOARD_B, "READY", "board-b-decoy", query_vector, eligible_metadata)
     seed_document(
         _BOARD_A, "PROCESSING", "processing-decoy", query_vector, eligible_metadata
     )
@@ -230,3 +232,39 @@ def test_metadata_filters_incompatible_chunks_before_limit(retrieval_database) -
     assert top_one[0].chunk_id == eligible_chunk_id
     assert top_one[0].board_id == _BOARD_A
     assert [chunk.chunk_id for chunk in all_matches] == [eligible_chunk_id]
+
+
+def test_chunk_reader_and_dense_search_filter_deleted_documents() -> None:
+    from src.persistence.chunk_reader import read_corpus_chunks, read_dense_chunks
+    from src.retrieval.metadata import DEFAULT_EMBEDDING_FINGERPRINT
+
+    storage = MagicMock()
+    connection = MagicMock()
+    cursor = MagicMock()
+    cursor.fetchall.return_value = []
+    connection.__enter__.return_value = connection
+    connection.cursor.return_value.__enter__.return_value = cursor
+    storage.get_connection.return_value = connection
+
+    assert (
+        read_corpus_chunks(
+            UUID(_BOARD_A), DEFAULT_EMBEDDING_FINGERPRINT, limit=10, storage=storage
+        )
+        == []
+    )
+    corpus_query = " ".join(cursor.execute.call_args.args[0].split()).casefold()
+    assert "d.deleted_at is null" in corpus_query
+
+    cursor.execute.reset_mock()
+    assert (
+        read_dense_chunks(
+            UUID(_BOARD_A),
+            DEFAULT_EMBEDDING_FINGERPRINT,
+            _valid_vector(),
+            top_k=5,
+            storage=storage,
+        )
+        == []
+    )
+    dense_query = " ".join(cursor.execute.call_args.args[0].split()).casefold()
+    assert "d.deleted_at is null" in dense_query
