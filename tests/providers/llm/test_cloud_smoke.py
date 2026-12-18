@@ -15,7 +15,7 @@ from google import genai
 from src.agent import service as agent_service
 from src.agent.models import BoardSummary, CardSearchResult, CardSummary
 from src.answering import service as answer_service
-from src.providers.gemini.client import GeminiLlmProvider
+from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL, GeminiLlmProvider
 from src.providers.llm import factory
 from src.retrieval.schemas import RerankedChunk, SourceChunk
 
@@ -31,7 +31,10 @@ def live(monkeypatch, cloud_llm_opt_in, request):
         "test": request.node.name,
         "status": "not_completed",
         "sdk": version("google-genai"),
-        "requested_model": "gemini-4-hydrogen",
+        "requested_model": (
+            os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
+            or DEFAULT_GEMINI_CHAT_MODEL
+        ),
         "thinking_level": "MEDIUM",
         "llm_budget_seconds": 30,
         "data": "synthetic fixtures; no live Backend/DB",

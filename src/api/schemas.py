@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -24,6 +25,63 @@ class DocumentUploadResponse(BaseModel):
     status: Literal[DocumentStatus.READY]
     chunk_count: int = Field(ge=0)
     total_tokens: int = Field(ge=0)
+    processing_generation: UUID | None = None
+
+
+class DocumentSummaryResponse(BaseModel):
+    """Public metadata for a non-deleted Board document."""
+
+    document_id: UUID
+    board_id: UUID
+    uploaded_by: UUID
+    file_name: str
+    mime_type: str
+    file_size: int = Field(ge=0)
+    status: DocumentStatus
+    processing_generation: UUID | None = None
+    chunk_count: int = Field(ge=0)
+    error_message: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class DocumentListResponse(BaseModel):
+    """Board-scoped list of active Knowledge Base documents."""
+
+    board_id: UUID
+    documents: list[DocumentSummaryResponse]
+
+
+class DocumentChunkPreviewResponse(BaseModel):
+    """Single chunk slice for previewing parsed document text."""
+
+    chunk_id: str
+    chunk_index: int = Field(ge=0)
+    content: str
+    page_number: int | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+
+class DocumentChunksResponse(BaseModel):
+    """Paginated chunk previews belonging to a Board-scoped document."""
+
+    document_id: UUID
+    board_id: UUID
+    file_name: str
+    status: DocumentStatus
+    total_chunks: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    chunks: list[DocumentChunkPreviewResponse]
+
+
+class DocumentDeleteResponse(BaseModel):
+    """Confirmation of soft-deleting a document and purging its vector chunks."""
+
+    document_id: UUID
+    deleted: Literal[True] = True
+    chunks_deleted: int = Field(ge=0)
 
 
 class SearchRequest(BaseModel):
@@ -99,6 +157,7 @@ class CitationResponse(BaseModel):
     page_number: int | None
     start_offset: int | None
     end_offset: int | None
+    snippet: str = ""
 
 
 class AnswerResponse(BaseModel):
@@ -116,6 +175,8 @@ class AgentCitation(BaseModel):
     document_id: str
     chunk_id: str
     page_number: int | None = None
+    file_name: str | None = None
+    snippet: str | None = None
 
 
 class AgentCardReference(BaseModel):

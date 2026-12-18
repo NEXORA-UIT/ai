@@ -71,7 +71,7 @@ def sources(tmp_path, storage, board, seed):
             cursor.execute(
                 """
                 UPDATE documents SET file_name=%s,storage_key=%s,
-                    file_size=%s,checksum=%s
+                    file_size=%s,checksum=%s,processing_generation=%s
                 WHERE id=%s
             """,
                 (
@@ -79,6 +79,7 @@ def sources(tmp_path, storage, board, seed):
                     f"attachment://{doc_id}",
                     path.stat().st_size,
                     hashlib.sha256(path.read_bytes()).hexdigest(),
+                    str(uuid4()) if index == 0 else None,
                     doc_id,
                 ),
             )

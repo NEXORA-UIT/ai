@@ -37,9 +37,18 @@ _LOCAL_PHASES = {"serialize", "client_setup", "generate", "parse", "cleanup"}
 
 
 class GeminiAttemptDiagnostics:
-    def __init__(self, *, enabled, kind, thinking, timeout_seconds):
+    def __init__(
+        self,
+        *,
+        enabled,
+        kind,
+        thinking,
+        timeout_seconds,
+        model: str = "gemini-4-hydrogen",
+    ):
         self.enabled = enabled
         self._kind = kind
+        self._model = model
         self._thinking = thinking
         self._timeout_ms = int(timeout_seconds * 1000)
         self._id = uuid4().hex
@@ -68,7 +77,7 @@ class GeminiAttemptDiagnostics:
                 payload = {
                     "attempt_id": self._id,
                     "kind": self._kind,
-                    "model": "gemini-4-hydrogen",
+                    "model": self._model,
                     "thinking": self._thinking,
                     "timeout_ms": self._timeout_ms,
                     "elapsed_ms": round((finished - self._started) * 1000, 3),

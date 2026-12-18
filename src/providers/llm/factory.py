@@ -4,7 +4,11 @@ import os
 from collections.abc import Callable
 from time import monotonic
 
-from src.providers.gemini.client import GeminiLlmProvider
+from src.providers.gemini.client import (
+    DEFAULT_GEMINI_CHAT_MODEL,
+    GeminiLlmProvider,
+    normalize_gemini_model,
+)
 from src.providers.llm.budget import LlmBudget
 from src.providers.llm.contracts import (
     AsyncLlmProvider,
@@ -23,11 +27,14 @@ def create_llm_session(
         factory = ProviderFactory("gemini", lambda: provider)
     else:
         key = os.environ.get("GEMINI_API_KEY", "").strip()
-        model = os.environ.get("GEMINI_CHAT_MODEL", "gemini-4-hydrogen").strip()
         if not key:
             raise LlmConfigurationError("missing_credentials")
-        if model != "gemini-4-hydrogen":
-            raise LlmConfigurationError("invalid_provider_config")
+        raw_model = os.environ.get("GEMINI_CHAT_MODEL")
+        model = (
+            DEFAULT_GEMINI_CHAT_MODEL
+            if raw_model is None
+            else normalize_gemini_model(raw_model)
+        )
         factory = ProviderFactory(
             "gemini",
             lambda: GeminiLlmProvider(

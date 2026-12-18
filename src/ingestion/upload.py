@@ -35,9 +35,14 @@ def stage_upload(
     root: Path,
     document_id: UUID,
     max_size_bytes: int,
+    attempt_id: UUID | str | None = None,
 ) -> ValidatedFile:
     basename = _safe_filename(filename)
-    destination = root / str(document_id)
+    destination = (
+        root / f"{document_id}-{attempt_id}"
+        if attempt_id is not None
+        else root / str(document_id)
+    )
     path = destination / basename
     root.mkdir(parents=True, exist_ok=True)
 

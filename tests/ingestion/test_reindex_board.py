@@ -133,3 +133,60 @@ def test_cli_does_not_expose_provider_errors(monkeypatch, capsys, tmp_path):
     output = capsys.readouterr()
     assert "secret" not in output.out + output.err
     assert "failed" in (output.out + output.err).lower()
+
+
+def test_reindex_storage_reads_and_forwards_processing_generation(
+    setup_run, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from src.persistence.reindex_storage import ReindexStorage
+
+    board, manifest, _, document, documents, events = setup_run
+    gen_id = str(uuid4())
+    documents[0] = replace(document, processing_generation=gen_id)
+
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_cur.fetchone.side_effect = [(1,), ("vector(1024)",)]
+    mock_cur.fetchall.return_value = [
+        (
+            document.id,
+            document.board_id,
+            document.uploaded_by,
+            document.file_name,
+            document.storage_key,
+            document.mime_type,
+            document.file_size,
+            document.checksum,
+            gen_id,
+        )
+    ]
+    mock_storage = MagicMock()
+    mock_storage.get_connection.return_value = mock_conn
+    loaded = ReindexStorage(mock_storage).documents(board)
+    assert loaded[0].processing_generation == gen_id
+
+    observed = {}
+
+    def fake_ingest(*args, **kwargs):
+        observed.update(kwargs)
+        return document.id, object()
+
+    class GoodGemini:
+        model_name = "gemini-embedding-001"
+        revision = "gemini-embedding-001:retrieval-v1"
+        dimension = 1024
+
+        def embed_texts(self, texts):
+            return [[1.0] + [0.0] * 1023 for _ in texts]
+
+    monkeypatch.setattr(reindex, "ingest_file_to_storage", fake_ingest)
+    summary = reindex.reindex_board(
+        board, manifest, storage=object(), embedder=GoodGemini()
+    )
+    assert summary.succeeded == 1
+    assert observed["processing_generation"] == gen_id
+    assert events == ["pending", "complete"]

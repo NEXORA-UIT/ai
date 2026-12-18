@@ -64,6 +64,7 @@ class HybridSearchRetriever(Retriever):
                 chunk_id=c.chunk_id,
                 content=c.content,
                 page_number=c.page_number,
+                file_name=c.file_name,
             )
             for c in result.chunks
         )

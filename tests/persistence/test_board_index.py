@@ -181,3 +181,29 @@ def test_cleanup_errors_are_translated_without_masking_original_error(
             if original_error == "body":
                 raise ValueError("original operation error")
     assert connection.closed
+
+
+def test_lifecycle_mode_allows_legacy_bge_board_but_blocks_pending_reindex(monkeypatch):
+    guard = module()
+    legacy_conn = Connection([(True,), (False, True)])
+    monkeypatch.setattr(guard, "_connect_index", lambda storage: legacy_conn)
+
+    # Read mode blocks legacy incompatible board
+    with pytest.raises(guard.BoardIndexRebuildRequiredError):
+        with guard.board_kb_session(BOARD, mode="read"):
+            pass
+
+    # Lifecycle mode allows delete/retry despite legacy incompatible docs
+    legacy_conn2 = Connection([(True,), (False, True)])
+    monkeypatch.setattr(guard, "_connect_index", lambda storage: legacy_conn2)
+    entered = False
+    with guard.board_kb_session(BOARD, mode="lifecycle"):
+        entered = True
+    assert entered
+
+    # Lifecycle mode still blocks while active/pending reindex is in progress
+    pending_conn = Connection([(True,), (True, False)])
+    monkeypatch.setattr(guard, "_connect_index", lambda storage: pending_conn)
+    with pytest.raises(guard.BoardIndexBusyError):
+        with guard.board_kb_session(BOARD, mode="lifecycle"):
+            pass

@@ -8,7 +8,10 @@ from src.ingestion.exceptions import (
     FileValidationError,
     UnsupportedFileFormatError,
 )
-from src.ingestion.extraction.file_validator import validate_file
+from src.ingestion.extraction.file_validator import (
+    DEFAULT_MAX_FILE_SIZE_BYTES,
+    validate_file,
+)
 
 
 class TestFileValidator:
@@ -95,3 +98,19 @@ class TestFileValidator:
         assert path == valid_txt.resolve()
         assert mime == "text/plain"
         assert size > 0
+
+    def test_default_max_size_is_15_mb_and_md_utf8_passes(self, tmp_path):
+        assert DEFAULT_MAX_FILE_SIZE_BYTES == 15 * 1024 * 1024
+        valid_md = tmp_path / "notes.md"
+        valid_md.write_text("# Tài liệu Tiếng Việt\nNội dung.", encoding="utf-8")
+        path, mime, size = validate_file(valid_md)
+        assert path == valid_md.resolve()
+        assert mime == "text/markdown"
+        assert size > 0
+
+        oversized = tmp_path / "oversized.txt"
+        with oversized.open("wb") as fh:
+            fh.write(b"a")
+            fh.truncate(15 * 1024 * 1024 + 1)
+        with pytest.raises(FileTooLargeError, match="exceeds limit"):
+            validate_file(oversized)

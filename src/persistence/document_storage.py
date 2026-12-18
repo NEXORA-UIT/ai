@@ -23,6 +23,7 @@ from src.embedding.config import DEFAULT_DENSE_DIMENSION, L2_NORM_TOLERANCE
 from src.persistence.errors import (
     BoardMismatchError,
     DatabaseConnectionError,
+    DocumentDeletedError,
     DocumentProcessingConflictError,
     ProcessingOwnershipLostError,
     StorageError,
@@ -107,6 +108,21 @@ class DocumentRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    processing_generation: str | None = None
+    chunk_count: int = 0
+    deleted_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ChunkPreviewRecord:
+    """Lightweight stored chunk slice without vector weights."""
+
+    id: str
+    chunk_index: int
+    content: str
+    page_number: int | None
+    start_offset: int | None
+    end_offset: int | None
 
 
 @dataclass(frozen=True)
@@ -164,6 +180,7 @@ class DocumentStorage:
         checksum: str,
         document_id: str | uuid.UUID | None = None,
         reclaim: bool = False,
+        processing_generation: str | uuid.UUID | None = None,
     ) -> tuple[str, uuid.UUID]:
         """Claim a new or existing document and transition it to PROCESSING.
 
@@ -173,25 +190,32 @@ class DocumentStorage:
             board_id: UUID of the owning Board.
             uploaded_by: UUID of the uploading User.
             file_name: Base name of the file.
-            storage_key: Storage key (e.g. local://...).
+            storage_key: Storage key (e.g. local://... or R2 object key).
             mime_type: MIME type of the file.
             file_size: Size in bytes (>= 0).
             checksum: SHA-256 hex digest.
             document_id: Optional existing/target document UUID.
             reclaim: Reclaim ownership from an interrupted PROCESSING run.
+            processing_generation: Optional generation UUID supplied by Backend.
 
         Returns:
             tuple[str, uuid.UUID]: (document_id, new_processing_token)
 
         Raises:
             BoardMismatchError: If document exists on a different board.
-            DocumentProcessingConflictError: If already PROCESSING and reclaim=False.
+            DocumentDeletedError: If document was already soft-deleted.
+            DocumentProcessingConflictError: If already PROCESSING and not reclaimable.
             StorageError: On database or validation errors.
         """
         board_str = str(uuid.UUID(str(board_id)))
         uploader_str = str(uuid.UUID(str(uploaded_by)))
         target_id_str = str(
             uuid.UUID(str(document_id)) if document_id else uuid.uuid4()
+        )
+        generation_str = (
+            str(uuid.UUID(str(processing_generation)))
+            if processing_generation is not None
+            else None
         )
         new_token = uuid.uuid4()
 
@@ -208,12 +232,12 @@ class DocumentStorage:
                         INSERT INTO documents (
                             id, board_id, uploaded_by, file_name, storage_key,
                             mime_type, file_size, checksum, status,
-                            processing_token, metadata
+                            processing_token, processing_generation, metadata
                         ) VALUES (
                             %(id)s, %(board_id)s, %(uploaded_by)s, %(file_name)s,
                             %(storage_key)s, %(mime_type)s, %(file_size)s,
                             %(checksum)s, %(status)s::"DocumentStatus",
-                            %(token)s, '{}'::jsonb
+                            %(token)s, %(generation)s, '{}'::jsonb
                         )
                         ON CONFLICT (id) DO NOTHING
                         RETURNING id;
@@ -229,6 +253,7 @@ class DocumentStorage:
                             "checksum": checksum,
                             "status": DocumentStatus.PROCESSING.value,
                             "token": new_token,
+                            "generation": generation_str,
                         },
                     )
                     inserted = cur.fetchone()
@@ -238,7 +263,8 @@ class DocumentStorage:
                     # Document already exists, lock and inspect row
                     cur.execute(
                         """
-                        SELECT id, board_id, uploaded_by, status, processing_token
+                        SELECT id, board_id, uploaded_by, status, processing_token,
+                               processing_generation, deleted_at
                         FROM documents
                         WHERE id = %(id)s
                         FOR UPDATE;
@@ -253,11 +279,29 @@ class DocumentStorage:
 
                     existing_board = str(row[1])
                     existing_status = str(row[3])
+                    existing_generation = (
+                        str(row[5]) if len(row) > 5 and row[5] else None
+                    )
+                    deleted_at = row[6] if len(row) > 6 else None
+
+                    if deleted_at is not None:
+                        raise DocumentDeletedError(
+                            f"Document {target_id_str} has been deleted."
+                        )
 
                     if existing_board != board_str:
                         raise BoardMismatchError(
                             f"Document {target_id_str} belongs to board "
                             f"{existing_board}, cannot claim for board {board_str}."
+                        )
+
+                    if (
+                        existing_generation is not None
+                        and generation_str != existing_generation
+                    ):
+                        raise ProcessingOwnershipLostError(
+                            f"Processing generation mismatch for document "
+                            f"{target_id_str}."
                         )
 
                     if existing_status == DocumentStatus.PROCESSING and not reclaim:
@@ -267,12 +311,18 @@ class DocumentStorage:
                             "Pass reclaim=True to take ownership."
                         )
 
+                    effective_generation = (
+                        generation_str
+                        if generation_str is not None
+                        else existing_generation
+                    )
                     # Update status to PROCESSING (preserves initial uploaded_by)
                     cur.execute(
                         """
                         UPDATE documents
                         SET status = %(status)s::"DocumentStatus",
                             processing_token = %(token)s,
+                            processing_generation = %(generation)s,
                             file_name = %(file_name)s,
                             storage_key = %(storage_key)s,
                             mime_type = %(mime_type)s,
@@ -285,6 +335,7 @@ class DocumentStorage:
                             "id": target_id_str,
                             "status": DocumentStatus.PROCESSING.value,
                             "token": new_token,
+                            "generation": effective_generation,
                             "file_name": file_name,
                             "storage_key": storage_key,
                             "mime_type": mime_type,
@@ -293,6 +344,10 @@ class DocumentStorage:
                         },
                     )
                     return target_id_str, new_token
+        except psycopg.errors.ForeignKeyViolation as exc:
+            raise StorageValidationError(
+                "Referenced board or user does not exist."
+            ) from exc
         except psycopg.Error as exc:
             raise DatabaseConnectionError(
                 f"Database error during document claim: {exc}"
@@ -371,28 +426,21 @@ class DocumentStorage:
         file_validation: FileValidationResult,
         storage_key: str,
         extra_metadata: dict[str, Any] | None = None,
+        expected_generation: str | uuid.UUID | None = None,
     ) -> None:
         """Atomically persist chunks, clear old chunks, update metadata, mark READY.
 
-        Guaranteed by processing_token ownership verification under row lock.
-
-        Args:
-            document_id: UUID of document being persisted.
-            processing_token: Ownership token obtained at claim.
-            embedded_doc: Embedded document artifacts.
-            file_validation: Validated file attributes.
-            storage_key: Transparent source identifier.
-            extra_metadata: Additional metadata to merge into Document.metadata.
-
-        Raises:
-            StorageValidationError: If pre-save validation fails.
-            ProcessingOwnershipLostError: If token does not match or not PROCESSING.
-            DatabaseConnectionError: If connection or SQL execution fails.
+        Guaranteed by processing_token & generation ownership under row lock.
         """
         self.validate_pre_save(embedded_doc)
 
         doc_id_str = str(uuid.UUID(str(document_id)))
         token_str = str(uuid.UUID(str(processing_token)))
+        gen_str = (
+            str(uuid.UUID(str(expected_generation)))
+            if expected_generation is not None
+            else None
+        )
 
         conn = self.get_connection()
         try:
@@ -400,7 +448,8 @@ class DocumentStorage:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
-                        SELECT id, status, processing_token, metadata
+                        SELECT id, status, processing_token, metadata,
+                               processing_generation, deleted_at
                         FROM documents
                         WHERE id = %(id)s
                         FOR UPDATE;
@@ -415,6 +464,15 @@ class DocumentStorage:
 
                     current_status = str(row[1])
                     current_token = str(row[2]) if row[2] else None
+                    current_generation = (
+                        str(row[4]) if len(row) > 4 and row[4] else None
+                    )
+                    deleted_at = row[5] if len(row) > 5 else None
+
+                    if deleted_at is not None:
+                        raise ProcessingOwnershipLostError(
+                            f"Document {doc_id_str} was deleted before persist."
+                        )
 
                     if current_status != DocumentStatus.PROCESSING:
                         raise ProcessingOwnershipLostError(
@@ -426,6 +484,11 @@ class DocumentStorage:
                         raise ProcessingOwnershipLostError(
                             f"Processing token mismatch for document {doc_id_str}. "
                             f"Ownership was lost or reclaimed by another process."
+                        )
+
+                    if gen_str is not None and current_generation != gen_str:
+                        raise ProcessingOwnershipLostError(
+                            f"Processing generation mismatch for document {doc_id_str}."
                         )
 
                     # Prepare merged metadata, clearing previous error information
@@ -544,14 +607,20 @@ class DocumentStorage:
         error_stage: str,
         error_type: str,
         error_message: str,
+        expected_generation: str | uuid.UUID | None = None,
     ) -> bool:
         """Mark document as FAILED and record safe error details.
 
         Returns:
-            bool: True if status updated to FAILED, False if token mismatch.
+            bool: True if status updated to FAILED, False if ownership lost.
         """
         doc_id_str = str(uuid.UUID(str(document_id)))
         token_str = str(uuid.UUID(str(processing_token)))
+        gen_str = (
+            str(uuid.UUID(str(expected_generation)))
+            if expected_generation is not None
+            else None
+        )
 
         conn = self.get_connection()
         try:
@@ -559,7 +628,8 @@ class DocumentStorage:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
-                        SELECT id, status, processing_token, metadata
+                        SELECT id, status, processing_token, metadata,
+                               processing_generation, deleted_at
                         FROM documents
                         WHERE id = %(id)s
                         FOR UPDATE;
@@ -572,10 +642,16 @@ class DocumentStorage:
 
                     current_status = str(row[1])
                     current_token = str(row[2]) if row[2] else None
+                    current_generation = (
+                        str(row[4]) if len(row) > 4 and row[4] else None
+                    )
+                    deleted_at = row[5] if len(row) > 5 else None
 
                     if (
-                        current_status != DocumentStatus.PROCESSING
+                        deleted_at is not None
+                        or current_status != DocumentStatus.PROCESSING
                         or current_token != token_str
+                        or (gen_str is not None and current_generation != gen_str)
                     ):
                         return False
 
@@ -677,5 +753,192 @@ class DocumentStorage:
                     ]
 
                     return StoredDocument(document=doc_record, chunks=stored_chunks)
+        finally:
+            conn.close()
+
+    def list_documents_by_board(
+        self,
+        board_id: str | uuid.UUID,
+        *,
+        status: DocumentStatus | str | None = None,
+    ) -> list[DocumentRecord]:
+        """List non-deleted documents belonging to one Board ordered newest first."""
+        board_str = str(uuid.UUID(str(board_id)))
+        status_val = DocumentStatus(status).value if status is not None else None
+        conn = self.get_connection()
+        try:
+            with conn, conn.cursor() as cur:
+                query = """
+                    SELECT id, board_id, uploaded_by, file_name, storage_key,
+                           mime_type, file_size, checksum, status,
+                           processing_token, processing_generation, chunk_count,
+                           metadata, deleted_at, created_at, updated_at
+                    FROM documents
+                    WHERE board_id = %(board_id)s
+                      AND deleted_at IS NULL
+                """
+                params: dict[str, Any] = {"board_id": board_str}
+                if status_val is not None:
+                    query += ' AND status = %(status)s::"DocumentStatus"'
+                    params["status"] = status_val
+                query += " ORDER BY created_at DESC, id ASC;"
+                cur.execute(query, params)
+                return [
+                    DocumentRecord(
+                        id=str(r[0]),
+                        board_id=str(r[1]),
+                        uploaded_by=str(r[2]),
+                        file_name=r[3],
+                        storage_key=r[4],
+                        mime_type=r[5],
+                        file_size=int(r[6]),
+                        checksum=r[7],
+                        status=str(r[8]),
+                        processing_token=str(r[9]) if r[9] else None,
+                        processing_generation=str(r[10]) if r[10] else None,
+                        chunk_count=int(r[11] or 0),
+                        metadata=r[12] or {},
+                        deleted_at=r[13],
+                        created_at=r[14],
+                        updated_at=r[15],
+                    )
+                    for r in cur.fetchall()
+                ]
+        except psycopg.Error as exc:
+            raise DatabaseConnectionError(
+                f"Failed to list board documents: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+    def list_document_chunks(
+        self,
+        document_id: str | uuid.UUID,
+        board_id: str | uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[DocumentRecord, int, list[ChunkPreviewRecord]] | None:
+        """List paginated chunk previews for an active Board-scoped document."""
+        doc_str = str(uuid.UUID(str(document_id)))
+        board_str = str(uuid.UUID(str(board_id)))
+        conn = self.get_connection()
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, board_id, uploaded_by, file_name, storage_key,
+                           mime_type, file_size, checksum, status,
+                           processing_token, processing_generation, chunk_count,
+                           metadata, deleted_at, created_at, updated_at
+                    FROM documents
+                    WHERE id = %(id)s
+                      AND board_id = %(board_id)s
+                      AND deleted_at IS NULL;
+                    """,
+                    {"id": doc_str, "board_id": board_str},
+                )
+                doc_row = cur.fetchone()
+                if doc_row is None:
+                    return None
+
+                record = DocumentRecord(
+                    id=str(doc_row[0]),
+                    board_id=str(doc_row[1]),
+                    uploaded_by=str(doc_row[2]),
+                    file_name=doc_row[3],
+                    storage_key=doc_row[4],
+                    mime_type=doc_row[5],
+                    file_size=int(doc_row[6]),
+                    checksum=doc_row[7],
+                    status=str(doc_row[8]),
+                    processing_token=str(doc_row[9]) if doc_row[9] else None,
+                    processing_generation=str(doc_row[10]) if doc_row[10] else None,
+                    chunk_count=int(doc_row[11] or 0),
+                    metadata=doc_row[12] or {},
+                    deleted_at=doc_row[13],
+                    created_at=doc_row[14],
+                    updated_at=doc_row[15],
+                )
+                cur.execute(
+                    "SELECT COUNT(*) FROM document_chunks WHERE document_id = %(id)s;",
+                    {"id": doc_str},
+                )
+                count_row = cur.fetchone()
+                total_chunks = int(count_row[0]) if count_row else 0
+
+                cur.execute(
+                    """
+                    SELECT id, chunk_index, content, page_number,
+                           start_offset, end_offset
+                    FROM document_chunks
+                    WHERE document_id = %(id)s
+                    ORDER BY chunk_index ASC
+                    LIMIT %(limit)s OFFSET %(offset)s;
+                    """,
+                    {"id": doc_str, "limit": limit, "offset": offset},
+                )
+                chunks = [
+                    ChunkPreviewRecord(
+                        id=str(r[0]),
+                        chunk_index=int(r[1]),
+                        content=r[2],
+                        page_number=r[3],
+                        start_offset=r[4],
+                        end_offset=r[5],
+                    )
+                    for r in cur.fetchall()
+                ]
+                return record, total_chunks, chunks
+        except psycopg.Error as exc:
+            raise DatabaseConnectionError(
+                f"Failed to list document chunks: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+    def soft_delete_document(
+        self,
+        document_id: str | uuid.UUID,
+        board_id: str | uuid.UUID,
+    ) -> int | None:
+        """Hard-delete chunks and soft-delete the owning Board-scoped document."""
+        doc_str = str(uuid.UUID(str(document_id)))
+        board_str = str(uuid.UUID(str(board_id)))
+        conn = self.get_connection()
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, board_id, deleted_at
+                    FROM documents
+                    WHERE id = %(id)s
+                    FOR UPDATE;
+                    """,
+                    {"id": doc_str},
+                )
+                row = cur.fetchone()
+                if row is None or str(row[1]) != board_str or row[2] is not None:
+                    return None
+
+                cur.execute(
+                    "DELETE FROM document_chunks WHERE document_id = %(id)s;",
+                    {"id": doc_str},
+                )
+                deleted_chunks = max(0, int(cur.rowcount or 0))
+                cur.execute(
+                    """
+                    UPDATE documents
+                    SET deleted_at = CURRENT_TIMESTAMP,
+                        processing_token = NULL,
+                        chunk_count = 0,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %(id)s;
+                    """,
+                    {"id": doc_str},
+                )
+                return deleted_chunks
+        except psycopg.Error as exc:
+            raise DatabaseConnectionError(f"Failed to delete document: {exc}") from exc
         finally:
             conn.close()

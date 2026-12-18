@@ -8,7 +8,11 @@ import pytest
 from scripts.ingestion.preview import main
 from src.documents.models import EmbeddedChunk, ExtractionResult
 from src.ingestion.chunking.tokenizer import WhitespaceTokenCounter
-from src.ingestion.exceptions import FileValidationError
+from src.ingestion.exceptions import (
+    FileValidationError,
+    PageLimitExceededError,
+    TextLimitExceededError,
+)
 from src.ingestion.pipeline import (
     extract_and_clean,
     extract_clean_and_chunk,
@@ -472,3 +476,61 @@ def test_default_ingestion_uses_cloud_batch_eight(tmp_path):
     *_, result = extract_clean_chunk_and_embed(source, embedder=model)
     assert result.total_chunks > 0
     assert model.embed_chunks.call_args.kwargs["batch_size"] == 8
+
+
+def test_extract_and_clean_enforces_page_and_character_limits(tmp_path):
+    pdf_file = tmp_path / "big.pdf"
+    pdf_file.write_bytes(b"%PDF-1.7\n%sample")
+    too_many_pages = ExtractionResult(
+        raw_text="Page content.",
+        file_name="big.pdf",
+        mime_type="application/pdf",
+        metadata={},
+        page_count=51,
+        has_form_feeds=False,
+    )
+    with patch("src.ingestion.pipeline.TikaClient") as tika:
+        tika.return_value.extract_file.return_value = too_many_pages
+        with pytest.raises(PageLimitExceededError):
+            extract_and_clean(pdf_file)
+        # Reindex bypass when max_pages=None
+        extraction, cleaned = extract_and_clean(pdf_file, max_pages=None)
+        assert extraction.page_count == 51
+        assert cleaned.cleaned_text == "Page content."
+
+    long_md = tmp_path / "long.md"
+    long_md.write_text("a" * 100_001, encoding="utf-8")
+    with pytest.raises(TextLimitExceededError):
+        extract_and_clean(long_md)
+    _, cleaned_long = extract_and_clean(long_md, max_extracted_chars=None)
+    assert len(cleaned_long.cleaned_text) == 100_001
+
+
+def test_ingest_file_to_storage_marks_failed_when_page_limit_exceeded(tmp_path):
+    from src.ingestion.pipeline import ingest_file_to_storage
+
+    pdf_file = tmp_path / "overlimit.pdf"
+    pdf_file.write_bytes(b"%PDF-1.7\n%sample")
+    storage = MagicMock()
+    storage.claim_or_create_document.return_value = ("doc-id", "token-id")
+    extraction = ExtractionResult(
+        raw_text="Sample body",
+        file_name="overlimit.pdf",
+        mime_type="application/pdf",
+        metadata={},
+        page_count=51,
+        has_form_feeds=False,
+    )
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_bytes",
+        return_value=extraction,
+    ):
+        with pytest.raises(PageLimitExceededError):
+            ingest_file_to_storage(
+                pdf_file,
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                storage=storage,
+                token_counter=WhitespaceTokenCounter(),
+            )
+    storage.mark_document_failed.assert_called_once()

@@ -21,6 +21,14 @@ class UnsupportedFileFormatError(FileValidationError):
     """Raised when a file has an unsupported format or mismatched magic bytes."""
 
 
+class PageLimitExceededError(FileValidationError):
+    """Raised when a document exceeds the maximum allowed page count."""
+
+
+class TextLimitExceededError(FileValidationError):
+    """Raised when extracted text exceeds the maximum allowed character count."""
+
+
 class TikaError(IngestionError):
     """Base exception for Apache Tika client errors."""
 

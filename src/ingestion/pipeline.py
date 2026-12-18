@@ -19,8 +19,16 @@ from src.documents.models import (
 from src.embedding.runtime import get_default_embedder
 from src.ingestion.chunking.config import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE
 from src.ingestion.cleaning.cleaner import clean_document
-from src.ingestion.config import DEFAULT_INGESTION_BATCH_SIZE
-from src.ingestion.exceptions import FileTooLargeError
+from src.ingestion.config import (
+    DEFAULT_INGESTION_BATCH_SIZE,
+    DEFAULT_MAX_DOCUMENT_PAGES,
+    DEFAULT_MAX_EXTRACTED_CHARS,
+)
+from src.ingestion.exceptions import (
+    FileTooLargeError,
+    PageLimitExceededError,
+    TextLimitExceededError,
+)
 from src.ingestion.extraction.file_validator import ValidatedFile, validate_file
 from src.ingestion.extraction.tika_client import (
     DEFAULT_MAX_FILE_SIZE_BYTES,
@@ -46,15 +54,19 @@ def _record_ingestion_failure(
     *,
     stage: str,
     error: Exception,
+    expected_generation: str | uuid.UUID | None = None,
 ) -> None:
     try:
-        storage.mark_document_failed(
-            document_id=document_id,
-            processing_token=token,
-            error_stage=stage,
-            error_type=type(error).__name__,
-            error_message=sanitize_error_message(error),
-        )
+        kwargs: dict[str, object] = {
+            "document_id": document_id,
+            "processing_token": token,
+            "error_stage": stage,
+            "error_type": type(error).__name__,
+            "error_message": sanitize_error_message(error),
+        }
+        if expected_generation is not None:
+            kwargs["expected_generation"] = expected_generation
+        storage.mark_document_failed(**kwargs)
     except Exception as exc:
         logger.warning(
             "Could not record ingestion failure for document %s at %s (%s)",
@@ -69,14 +81,19 @@ def extract_and_clean(
     tika_endpoint: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
+    *,
+    max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES,
+    max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS,
 ) -> tuple[ExtractionResult, CleanedDocument]:
     """Execute complete extraction and text cleaning on a local file.
 
     Args:
-        file_path: Path to target file (.txt, .pdf, .docx).
+        file_path: Path to target file (.txt, .pdf, .docx, .md).
         tika_endpoint: Optional override for Apache Tika endpoint.
         timeout: HTTP timeout in seconds.
         max_file_size_bytes: Maximum allowed file size limit.
+        max_pages: Optional page count cap (None disables limit).
+        max_extracted_chars: Optional cleaned text character cap (None disables limit).
 
     Returns:
         tuple[ExtractionResult, CleanedDocument]:
@@ -84,7 +101,7 @@ def extract_and_clean(
             - CleanedDocument: Cleaned, normalized text with verified page spans.
 
     Raises:
-        FileValidationError: If file fails validation.
+        FileValidationError: If file fails validation or exceeds page/char caps.
         TikaError: If extraction fails.
         EmptyDocumentError: If document contains no readable text after cleaning.
     """
@@ -98,7 +115,22 @@ def extract_and_clean(
         if isinstance(file_path, ValidatedFile)
         else client.extract_file(file_path)
     )
+    if (
+        max_pages is not None
+        and extraction.page_count is not None
+        and extraction.page_count > max_pages
+    ):
+        raise PageLimitExceededError(
+            f"Document '{extraction.file_name}' has {extraction.page_count} pages, "
+            f"exceeding the {max_pages}-page limit"
+        )
     cleaned = clean_document(extraction)
+    char_count = len(cleaned.cleaned_text)
+    if max_extracted_chars is not None and char_count > max_extracted_chars:
+        raise TextLimitExceededError(
+            f"Document '{extraction.file_name}' extracted text ({char_count} chars) "
+            f"exceeds the {max_extracted_chars}-character limit"
+        )
     return extraction, cleaned
 
 
@@ -110,17 +142,22 @@ def extract_clean_and_chunk(
     tika_endpoint: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
+    *,
+    max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES,
+    max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS,
 ) -> tuple[ExtractionResult, CleanedDocument, ChunkedDocument]:
     """Execute complete extraction, text cleaning, and chunking on a local file.
 
     Args:
-        file_path: Path to target file (.txt, .pdf, .docx).
+        file_path: Path to target file (.txt, .pdf, .docx, .md).
         token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
         chunk_overlap: Overlap tokens between adjacent chunks (default 64).
         tika_endpoint: Optional override for Apache Tika endpoint.
         timeout: HTTP timeout in seconds.
         max_file_size_bytes: Maximum allowed file size limit.
+        max_pages: Optional page count cap (None disables limit).
+        max_extracted_chars: Optional cleaned text character cap (None disables limit).
 
     Returns:
         tuple[ExtractionResult, CleanedDocument, ChunkedDocument]:
@@ -135,6 +172,8 @@ def extract_clean_and_chunk(
         tika_endpoint=tika_endpoint,
         timeout=timeout,
         max_file_size_bytes=max_file_size_bytes,
+        max_pages=max_pages,
+        max_extracted_chars=max_extracted_chars,
     )
     chunked = chunk_document(
         cleaned_doc=cleaned,
@@ -155,11 +194,14 @@ def extract_clean_chunk_and_embed(
     tika_endpoint: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
+    *,
+    max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES,
+    max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS,
 ) -> tuple[ExtractionResult, CleanedDocument, ChunkedDocument, EmbeddedDocument]:
     """Execute complete extraction, cleaning, chunking, and embedding on a local file.
 
     Args:
-        file_path: Path to target file (.txt, .pdf, .docx).
+        file_path: Path to target file (.txt, .pdf, .docx, .md).
         embedder: Optional Embedder instance (defaults to GeminiEmbedder).
         token_counter: TokenCounter instance (defaults to TiktokenTokenCounter).
         chunk_size: Target maximum tokens per chunk (default 512).
@@ -168,6 +210,8 @@ def extract_clean_chunk_and_embed(
         tika_endpoint: Optional override for Apache Tika endpoint.
         timeout: HTTP timeout in seconds.
         max_file_size_bytes: Maximum allowed file size limit.
+        max_pages: Optional page count cap (None disables limit).
+        max_extracted_chars: Optional cleaned text character cap (None disables limit).
 
     Returns:
         tuple[ExtractionResult, CleanedDocument, ChunkedDocument, EmbeddedDocument]:
@@ -181,6 +225,8 @@ def extract_clean_chunk_and_embed(
         tika_endpoint=tika_endpoint,
         timeout=timeout,
         max_file_size_bytes=max_file_size_bytes,
+        max_pages=max_pages,
+        max_extracted_chars=max_extracted_chars,
     )
 
     model = embedder if embedder is not None else get_default_embedder()
@@ -231,6 +277,11 @@ def ingest_file_to_storage(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
     source_metadata: OriginalDocument | None = None,
+    *,
+    max_pages: int | None = DEFAULT_MAX_DOCUMENT_PAGES,
+    max_extracted_chars: int | None = DEFAULT_MAX_EXTRACTED_CHARS,
+    processing_generation: str | uuid.UUID | None = None,
+    storage_key: str | None = None,
 ) -> tuple[str, EmbeddedDocument]:
     """Execute complete ingestion pipeline and persist to PostgreSQL/pgvector.
 
@@ -277,12 +328,23 @@ def ingest_file_to_storage(
         sha256=sha256,
         mime_type=validated.mime_type,
     )
-    storage_key = f"local://{path.resolve().as_posix()}"
+    resolved_storage_key = storage_key or f"local://{path.resolve().as_posix()}"
     if source_metadata is not None:
+        expected_gen = (
+            str(uuid.UUID(str(source_metadata.processing_generation)))
+            if source_metadata.processing_generation is not None
+            else None
+        )
+        provided_gen = (
+            str(uuid.UUID(str(processing_generation)))
+            if processing_generation is not None
+            else None
+        )
         if (
             str(board_id) != source_metadata.board_id
             or str(document_id) != source_metadata.id
             or str(uploaded_by) != source_metadata.uploaded_by
+            or provided_gen != expected_gen
             or (path.name, validated.mime_type, validated.size_bytes, sha256)
             != (
                 source_metadata.file_name,
@@ -294,23 +356,26 @@ def ingest_file_to_storage(
             raise StorageValidationError(
                 "Original source identity changed before claim"
             )
-        storage_key = source_metadata.storage_key
+        resolved_storage_key = source_metadata.storage_key
 
     if storage is None:
         storage = DocumentStorage()
 
     # Phase 1: Claim/create document under short transaction
-    doc_id, token = storage.claim_or_create_document(
-        board_id=board_id,
-        uploaded_by=uploaded_by,
-        file_name=file_validation.file_name,
-        storage_key=storage_key,
-        mime_type=file_validation.mime_type,
-        file_size=file_validation.file_size_bytes,
-        checksum=file_validation.sha256,
-        document_id=document_id,
-        reclaim=reclaim,
-    )
+    claim_kwargs: dict[str, object] = {
+        "board_id": board_id,
+        "uploaded_by": uploaded_by,
+        "file_name": file_validation.file_name,
+        "storage_key": resolved_storage_key,
+        "mime_type": file_validation.mime_type,
+        "file_size": file_validation.file_size_bytes,
+        "checksum": file_validation.sha256,
+        "document_id": document_id,
+        "reclaim": reclaim,
+    }
+    if processing_generation is not None:
+        claim_kwargs["processing_generation"] = processing_generation
+    doc_id, token = storage.claim_or_create_document(**claim_kwargs)
 
     # Phase 2: Heavy computation completely OUTSIDE database transaction
     try:
@@ -324,25 +389,40 @@ def ingest_file_to_storage(
             tika_endpoint=tika_endpoint,
             timeout=timeout,
             max_file_size_bytes=max_file_size_bytes,
+            max_pages=max_pages,
+            max_extracted_chars=max_extracted_chars,
         )
     except Exception as exc:
         _record_ingestion_failure(
-            storage, doc_id, token, stage="extraction_or_embedding", error=exc
+            storage,
+            doc_id,
+            token,
+            stage="extraction_or_embedding",
+            error=exc,
+            expected_generation=processing_generation,
         )
         raise
 
     # Phase 3: Atomically persist chunks and transition to READY
     try:
-        storage.save_embedded_document(
-            document_id=doc_id,
-            processing_token=token,
-            embedded_doc=embedded_doc,
-            file_validation=file_validation,
-            storage_key=storage_key,
-        )
+        save_kwargs: dict[str, object] = {
+            "document_id": doc_id,
+            "processing_token": token,
+            "embedded_doc": embedded_doc,
+            "file_validation": file_validation,
+            "storage_key": resolved_storage_key,
+        }
+        if processing_generation is not None:
+            save_kwargs["expected_generation"] = processing_generation
+        storage.save_embedded_document(**save_kwargs)
     except Exception as exc:
         _record_ingestion_failure(
-            storage, doc_id, token, stage="storage_persist", error=exc
+            storage,
+            doc_id,
+            token,
+            stage="storage_persist",
+            error=exc,
+            expected_generation=processing_generation,
         )
         raise
 

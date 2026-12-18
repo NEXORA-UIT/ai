@@ -98,6 +98,7 @@ def answer_board_question(request: SearchRequest) -> AnswerResponse:
                 page_number=citation.page_number,
                 start_offset=citation.start_offset,
                 end_offset=citation.end_offset,
+                snippet=citation.snippet,
             )
             for citation in result.citations
         ],

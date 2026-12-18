@@ -13,6 +13,10 @@ class DocumentProcessingConflictError(StorageError):
     """Raised when document is currently PROCESSING and reclaim was not requested."""
 
 
+class DocumentDeletedError(StorageError):
+    """Raised when attempting to access or mutate a soft-deleted document."""
+
+
 class BoardMismatchError(StorageError):
     """Raised when an existing document belongs to a different board."""
 

@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS documents (
     checksum VARCHAR(64) NOT NULL,
     status VARCHAR(32) NOT NULL CHECK (status IN ('PENDING', 'PROCESSING', 'READY', 'FAILED')),
     processing_token UUID NULL,
+    processing_generation UUID NULL,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    deleted_at TIMESTAMPTZ NULL,
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

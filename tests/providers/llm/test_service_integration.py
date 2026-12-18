@@ -15,6 +15,7 @@ from src.agent.tools import TOOL_NAME, EvidenceChunk
 from src.answering import service as answer_service
 from src.answering.answer import AnswerProviderError, EvidenceScopeError
 from src.main import create_app
+from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
 from src.providers.llm import factory
 from src.providers.llm.contracts import (
     LlmHttpError,
@@ -154,7 +155,7 @@ def test_default_rag_uses_gemini_json_and_verified_citations(monkeypatch):
     assert selected == [
         {
             "api_key": "gemini-synthetic-key",
-            "model": "gemini-4-hydrogen",
+            "model": DEFAULT_GEMINI_CHAT_MODEL,
             "thinking_level": "medium",
         }
     ]

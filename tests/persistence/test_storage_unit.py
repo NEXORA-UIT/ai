@@ -14,6 +14,7 @@ from src.documents.models import (
 from src.persistence.document_storage import DocumentStorage
 from src.persistence.errors import (
     BoardMismatchError,
+    DocumentDeletedError,
     DocumentProcessingConflictError,
     ProcessingOwnershipLostError,
     StorageValidationError,
@@ -384,3 +385,234 @@ class TestSaveAndMarkFailed:
             error_message="Error",
         )
         assert success is False
+
+
+class TestLifecycleOperations:
+    """Tests for processing_generation guard, list, chunk preview, and soft-delete."""
+
+    def test_claim_rejects_deleted_document(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        mock_cur.fetchone.side_effect = [
+            None,  # ON CONFLICT DO NOTHING returns nothing
+            (doc_id, board_id, str(uuid.uuid4()), "READY", None, None, "2026-12-16"),
+        ]
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        with pytest.raises(DocumentDeletedError):
+            storage.claim_or_create_document(
+                board_id=board_id,
+                uploaded_by=uuid.uuid4(),
+                file_name="doc.txt",
+                storage_key="boards/b1/doc.txt",
+                mime_type="text/plain",
+                file_size=10,
+                checksum="abc",
+                document_id=doc_id,
+                reclaim=True,
+            )
+
+    @pytest.mark.parametrize("db_status", ["PENDING", "PROCESSING", "READY", "FAILED"])
+    @pytest.mark.parametrize("reclaim", [False, True])
+    @pytest.mark.parametrize("incoming_gen", ["stale-g1", None])
+    def test_claim_rejects_mismatched_or_missing_generation_when_db_holds_g2(
+        self, db_status, reclaim, incoming_gen
+    ):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        current_g2 = str(uuid.uuid4())
+        stale_g1 = str(uuid.uuid4()) if incoming_gen == "stale-g1" else None
+        mock_cur.fetchone.side_effect = [
+            None,
+            (
+                doc_id,
+                board_id,
+                str(uuid.uuid4()),
+                db_status,
+                str(uuid.uuid4()) if db_status == "PROCESSING" else None,
+                current_g2,
+                None,
+            ),
+        ]
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        with pytest.raises(ProcessingOwnershipLostError, match="generation"):
+            storage.claim_or_create_document(
+                board_id=board_id,
+                uploaded_by=uuid.uuid4(),
+                file_name="doc.txt",
+                storage_key="boards/b1/doc.txt",
+                mime_type="text/plain",
+                file_size=10,
+                checksum="abc",
+                document_id=doc_id,
+                processing_generation=stale_g1,
+                reclaim=reclaim,
+            )
+        executed = " ".join(call.args[0] for call in mock_cur.execute.call_args_list)
+        assert "UPDATE documents" not in executed
+
+    def test_claim_accepts_matching_current_generation_g2_and_blocks_duplicate(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        current_g2 = str(uuid.uuid4())
+        mock_cur.fetchone.side_effect = [
+            None,
+            (
+                doc_id,
+                board_id,
+                str(uuid.uuid4()),
+                "PENDING",
+                None,
+                current_g2,
+                None,
+            ),
+        ]
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        persisted_id, _token = storage.claim_or_create_document(
+            board_id=board_id,
+            uploaded_by=uuid.uuid4(),
+            file_name="doc.txt",
+            storage_key="boards/b1/doc.txt",
+            mime_type="text/plain",
+            file_size=10,
+            checksum="abc",
+            document_id=doc_id,
+            processing_generation=current_g2,
+            reclaim=False,
+        )
+        assert persisted_id == doc_id
+
+        # Duplicate active delivery for same G2 without reclaim is blocked (409)
+        mock_cur.fetchone.side_effect = [
+            None,
+            (
+                doc_id,
+                board_id,
+                str(uuid.uuid4()),
+                "PROCESSING",
+                str(uuid.uuid4()),
+                current_g2,
+                None,
+            ),
+        ]
+        with pytest.raises(DocumentProcessingConflictError):
+            storage.claim_or_create_document(
+                board_id=board_id,
+                uploaded_by=uuid.uuid4(),
+                file_name="doc.txt",
+                storage_key="boards/b1/doc.txt",
+                mime_type="text/plain",
+                file_size=10,
+                checksum="abc",
+                document_id=doc_id,
+                processing_generation=current_g2,
+                reclaim=False,
+            )
+
+    def test_save_rejects_stale_generation(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        token = uuid.uuid4()
+        newer_gen = str(uuid.uuid4())
+        stale_gen = str(uuid.uuid4())
+        mock_cur.fetchone.return_value = (
+            doc_id,
+            "PROCESSING",
+            str(token),
+            {},
+            newer_gen,
+            None,
+        )
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        doc = create_dummy_embedded_doc(2)
+        val = FileValidationResult("test.txt", 100, "sha256", "text/plain")
+        with pytest.raises(ProcessingOwnershipLostError, match="generation"):
+            storage.save_embedded_document(
+                document_id=doc_id,
+                processing_token=token,
+                embedded_doc=doc,
+                file_validation=val,
+                storage_key="boards/b1/doc.txt",
+                expected_generation=stale_gen,
+            )
+
+    def test_soft_delete_document_purges_chunks_and_sets_deleted_at(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        mock_cur.fetchone.return_value = (doc_id, board_id, None)
+        mock_cur.rowcount = 4
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        deleted = storage.soft_delete_document(doc_id, board_id)
+        assert deleted == 4
+        executed = " ".join(call.args[0] for call in mock_cur.execute.call_args_list)
+        assert "DELETE FROM document_chunks" in executed
+        assert "SET deleted_at = CURRENT_TIMESTAMP" in executed
+
+    def test_list_documents_and_chunks_filter_deleted_and_board(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        uploader_id = str(uuid.uuid4())
+        gen_id = str(uuid.uuid4())
+        mock_cur.fetchall.return_value = [
+            (
+                doc_id,
+                board_id,
+                uploader_id,
+                "srs.md",
+                "boards/b1/srs.md",
+                "text/markdown",
+                256,
+                "sha",
+                "FAILED",
+                None,
+                gen_id,
+                0,
+                {"error_message": "Too many pages"},
+                None,
+                None,
+                None,
+            )
+        ]
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        docs = storage.list_documents_by_board(board_id)
+        assert len(docs) == 1
+        assert docs[0].processing_generation == gen_id
+        assert docs[0].metadata["error_message"] == "Too many pages"
+
+        # list_document_chunks returns None on missing/wrong board/deleted
+        mock_cur.fetchone.return_value = None
+        assert storage.list_document_chunks(doc_id, board_id) is None

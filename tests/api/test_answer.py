@@ -123,6 +123,7 @@ def test_answer_returns_grounded_text_and_verified_citation(monkeypatch) -> None
                 "page_number": None,
                 "start_offset": 0,
                 "end_offset": 44,
+                "snippet": "The knowledge base stores project documents.",
             }
         ],
     }
