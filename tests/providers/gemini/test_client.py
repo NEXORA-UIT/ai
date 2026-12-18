@@ -125,7 +125,9 @@ def test_invalid_configuration_is_typed(kwargs):
         GeminiLlmProvider(**kwargs)
 
 
-@pytest.mark.parametrize("model", ["gemini-3.8-flash", "gemini-4-hydrogen"])
+@pytest.mark.parametrize(
+    "model", ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
+)
 def test_provider_targets_configured_gemini_model(model):
     wire = Wire(response([{"text": "**Ready** [S1]"}]))
     provider = wire.provider(model=model)

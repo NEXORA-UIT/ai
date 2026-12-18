@@ -214,13 +214,16 @@ def upload_document(
 
 def _cleanup_staged_dir(path: Path, upload_root: Path) -> None:
     path.unlink(missing_ok=True)
+    resolved_root = upload_root.resolve()
     parent = path.parent
-    try:
-        resolved_root = upload_root.resolve()
-        if parent.resolve() != resolved_root and not any(parent.iterdir()):
+    while parent != parent.parent:
+        try:
+            if parent.resolve() == resolved_root or any(parent.iterdir()):
+                break
             shutil.rmtree(parent, ignore_errors=True)
-    except OSError:
-        pass
+        except OSError:
+            break
+        parent = parent.parent
 
 
 def _upload_document(
@@ -238,6 +241,11 @@ def _upload_document(
     normalized_storage_key = (
         storage_key.strip() if storage_key and storage_key.strip() else None
     )
+    attempt_id = (
+        uuid.uuid4()
+        if (document_id is not None or normalized_storage_key is not None)
+        else None
+    )
     upload_root = _upload_directory()
     try:
         staged = stage_upload(
@@ -246,6 +254,7 @@ def _upload_document(
             root=upload_root,
             document_id=target_doc_id,
             max_size_bytes=MAX_UPLOAD_SIZE_BYTES,
+            attempt_id=attempt_id,
         )
     except FileValidationError as exc:
         _raise_ingestion_http_error(exc)

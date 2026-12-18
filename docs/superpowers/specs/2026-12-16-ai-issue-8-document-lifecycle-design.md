@@ -47,7 +47,8 @@ Giữ ranh giới sạch giữa các tầng trong `ai/`:
     - Khi claim (`claim_or_create_document` dưới transaction ngắn + `FOR UPDATE`):
       - Nếu dòng đã tồn tại với `deleted_at IS NOT NULL` -> raise `DocumentDeletedError` -> HTTP `404` (`Document not found or has been deleted`).
       - Nếu `board_id` không khớp -> `BoardMismatchError` -> HTTP `409` / `404` (không tiết lộ metadata Board khác; trả `404 Document not found`).
-      - Nếu đang `PROCESSING` với **cùng `processing_generation`** (hoặc không truyền `processing_generation`) và `reclaim=False` -> `DocumentProcessingConflictError` -> HTTP `409`. Ngược lại, nếu truyền `reclaim=True` **HOẶC** truyền `processing_generation` mới khác với giá trị hiện tại trong DB -> cho phép reclaim hợp lệ.
+      - Nếu đang `PROCESSING` với **cùng `processing_generation`** (hoặc không truyền `processing_generation`) và `reclaim=False` -> `DocumentProcessingConflictError` -> HTTP `409`.
+      - Backend đặt `processing_generation` hiện hành trên bảng `documents` trước khi gọi AI (cả lúc tạo `PENDING` lẫn lúc retry). Nếu DB đã có `processing_generation` và request mang `processing_generation` khác (`G1 != G2`) -> từ chối ngay (`ProcessingOwnershipLostError` -> HTTP `409`), không cho request cũ đến muộn ghi đè retry mới. Nếu `processing_generation` khớp DB và (`status != PROCESSING` hoặc `reclaim=True`) -> cho phép claim.
       - Lỗi `ForeignKeyViolation` (`board_id` hoặc `uploaded_by` không tồn tại trong DB) -> map sang `422` (`Referenced board or user not found`), không trả `503`.
       - Cập nhật `status = 'PROCESSING'::"DocumentStatus"`, `processing_token = new_token`, `processing_generation = supplied_generation (hoặc giữ/sinh mới nếu cần)`, `file_name`, `storage_key` (giữ `storage_key` truyền vào nếu có), `mime_type`, `file_size`, `checksum`, `updated_at = CURRENT_TIMESTAMP`.
   - **Conditional Persist (`save_embedded_document` & `mark_document_failed`):**
@@ -58,7 +59,8 @@ Giữ ranh giới sạch giữa các tầng trong `ai/`:
       4. Nếu claim có `processing_generation` thì `documents.processing_generation == processing_generation`
     - Nếu bất kỳ điều kiện nào không khớp -> raise `ProcessingOwnershipLostError` (HTTP `409`), tuyệt đối **không** ghi đè retry mới hơn hoặc làm sống lại tài liệu đã xóa.
 - **Dọn file tạm:**
-  - Khi caller truyền `storage_key` (Backend `be#10` giữ binary gốc trên R2/FS), `upload_document` phải luôn xóa file tạm `staged` trong khối `finally` bất kể thành công hay lỗi.
+  - Mỗi lượt upload/retry có `document_id` hoặc `storage_key` được stage vào thư mục tạm riêng theo attempt (`<doc_id>/<attempt_id>`) trước khi vào PostgreSQL để tránh xung đột file tạm trước lock DB.
+  - Khi caller truyền `storage_key` (Backend `be#10` giữ binary gốc trên R2/FS), `upload_document` phải luôn xóa file và thư mục attempt tạm `staged` trong khối `finally` bất kể thành công hay lỗi.
   - Khi không truyền `storage_key` (chế độ Swagger standalone), giữ file ở `AI_UPLOAD_DIRECTORY` (ứng với `local://...`) để CLI `reindex_board` vẫn đọc được file gốc nếu cần.
 - **Guardrails Kích thước & Nội dung:**
   - `DEFAULT_MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024` (15 MB) -> vượt mức trả `413 Content Too Large`.

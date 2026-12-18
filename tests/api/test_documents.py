@@ -337,3 +337,75 @@ def test_list_preview_chunks_and_delete_document_endpoints(
         "deleted": True,
         "chunks_deleted": 2,
     }
+
+
+def test_concurrent_retry_or_duplicate_uses_isolated_staging_and_maps_409(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import threading
+
+    from src.persistence.errors import DocumentProcessingConflictError
+
+    doc_id = UUID("55555555-5555-4555-8555-555555555555")
+    gen_1 = UUID("66666666-6666-4666-8666-666666666666")
+    gen_2 = UUID("77777777-7777-4777-8777-777777777777")
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    staged_paths: list[str] = []
+
+    def ingest_file_to_storage(**kwargs):
+        staged_path = kwargs["file_path"].path
+        staged_paths.append(str(staged_path))
+        assert staged_path.exists()
+        if kwargs.get("processing_generation") == gen_1:
+            first_entered.set()
+            assert release_first.wait(timeout=5)
+            return str(doc_id), SimpleNamespace(total_chunks=2, total_tokens=40)
+        raise DocumentProcessingConflictError("stale or duplicate generation")
+
+    monkeypatch.setattr(documents_api, "ingest_file_to_storage", ingest_file_to_storage)
+
+    results: list[tuple[int, dict[str, object]]] = []
+
+    def run_first() -> None:
+        res = api_client.post(
+            "/v1/documents",
+            headers={"Authorization": f"Bearer {_API_KEY}"},
+            data={
+                "board_id": str(_BOARD_ID),
+                "uploaded_by": str(_UPLOADER_ID),
+                "document_id": str(doc_id),
+                "processing_generation": str(gen_1),
+                "storage_key": "boards/111/doc.txt",
+            },
+            files={"file": ("doc.txt", b"first attempt", "text/plain")},
+        )
+        results.append((res.status_code, res.json()))
+
+    worker = threading.Thread(target=run_first)
+    worker.start()
+    try:
+        assert first_entered.wait(timeout=5)
+        second = api_client.post(
+            "/v1/documents",
+            headers={"Authorization": f"Bearer {_API_KEY}"},
+            data={
+                "board_id": str(_BOARD_ID),
+                "uploaded_by": str(_UPLOADER_ID),
+                "document_id": str(doc_id),
+                "processing_generation": str(gen_2),
+                "storage_key": "boards/111/doc.txt",
+                "reclaim": "true",
+            },
+            files={"file": ("doc.txt", b"second attempt", "text/plain")},
+        )
+        assert second.status_code == 409, second.text
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert len(results) == 1
+    assert results[0][0] == 201
+    assert len(staged_paths) == 2
+    assert staged_paths[0] != staged_paths[1]
+    assert list((tmp_path / "uploads").iterdir()) == []

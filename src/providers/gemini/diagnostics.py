@@ -44,7 +44,7 @@ class GeminiAttemptDiagnostics:
         kind,
         thinking,
         timeout_seconds,
-        model: str = "gemini-3.8-flash",
+        model: str = "gemini-3.5-flash-lite",
     ):
         self.enabled = enabled
         self._kind = kind

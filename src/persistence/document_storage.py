@@ -295,15 +295,17 @@ class DocumentStorage:
                             f"{existing_board}, cannot claim for board {board_str}."
                         )
 
-                    generation_rotated = (
-                        generation_str is not None
-                        and generation_str != existing_generation
-                    )
                     if (
-                        existing_status == DocumentStatus.PROCESSING
-                        and not reclaim
-                        and not generation_rotated
+                        existing_generation is not None
+                        and generation_str is not None
+                        and generation_str != existing_generation
                     ):
+                        raise ProcessingOwnershipLostError(
+                            f"Processing generation mismatch for document "
+                            f"{target_id_str}."
+                        )
+
+                    if existing_status == DocumentStatus.PROCESSING and not reclaim:
                         raise DocumentProcessingConflictError(
                             f"Document {target_id_str} is currently in "
                             f"{DocumentStatus.PROCESSING} status. "

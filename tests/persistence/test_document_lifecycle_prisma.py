@@ -115,7 +115,7 @@ def _embedded(*, text: str = "Chunk body") -> EmbeddedDocument:
     )
 
 
-def test_real_lifecycle_generation_list_chunks_and_soft_delete(
+def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
     prisma_lifecycle_database,
 ) -> None:
     storage, board, other_board, user = prisma_lifecycle_database
@@ -124,20 +124,39 @@ def test_real_lifecycle_generation_list_chunks_and_soft_delete(
     gen_2 = uuid4()
     validation = _validation()
 
-    claimed_id_1, token_1 = storage.begin_processing(
-        board_id=board,
-        uploaded_by=user,
-        file_name=validation.file_name,
-        storage_key="staged://lifecycle-1",
-        mime_type=validation.mime_type,
-        file_size=validation.file_size_bytes,
-        checksum=validation.sha256,
-        document_id=doc_id,
-        processing_generation=gen_1,
-    )
-    assert claimed_id_1 == str(doc_id)
+    # Simulate Backend setting current generation G2 on the KnowledgeDocument row
+    # before sending requests (so a delayed G1 arrives after G2 is recorded).
+    conn = storage.get_connection()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO documents (
+                    id, board_id, uploaded_by, file_name, storage_key,
+                    mime_type, file_size, checksum, status,
+                    processing_generation, metadata
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s,
+                    'PENDING'::"DocumentStatus", %s, '{}'::jsonb
+                )
+                """,
+                (
+                    doc_id,
+                    board,
+                    user,
+                    validation.file_name,
+                    "staged://lifecycle-2",
+                    validation.mime_type,
+                    validation.file_size_bytes,
+                    validation.sha256,
+                    gen_2,
+                ),
+            )
+    finally:
+        conn.close()
 
-    with pytest.raises(DocumentProcessingConflictError):
+    # Late request carrying G1 must be rejected and must NOT overwrite G2.
+    with pytest.raises(ProcessingOwnershipLostError):
         storage.begin_processing(
             board_id=board,
             uploaded_by=user,
@@ -148,8 +167,10 @@ def test_real_lifecycle_generation_list_chunks_and_soft_delete(
             checksum=validation.sha256,
             document_id=doc_id,
             processing_generation=gen_1,
+            reclaim=True,
         )
 
+    # Request carrying current G2 succeeds.
     claimed_id_2, token_2 = storage.begin_processing(
         board_id=board,
         uploaded_by=user,
@@ -163,27 +184,69 @@ def test_real_lifecycle_generation_list_chunks_and_soft_delete(
     )
     assert claimed_id_2 == str(doc_id)
 
+    # Concurrent duplicate request for same G2 without reclaim returns conflict.
+    with pytest.raises(DocumentProcessingConflictError):
+        storage.begin_processing(
+            board_id=board,
+            uploaded_by=user,
+            file_name=validation.file_name,
+            storage_key="staged://lifecycle-2",
+            mime_type=validation.mime_type,
+            file_size=validation.file_size_bytes,
+            checksum=validation.sha256,
+            document_id=doc_id,
+            processing_generation=gen_2,
+        )
+
+    # Reclaiming active G2 mints a new token and invalidates token_2.
+    _, token_3 = storage.begin_processing(
+        board_id=board,
+        uploaded_by=user,
+        file_name=validation.file_name,
+        storage_key="staged://lifecycle-2",
+        mime_type=validation.mime_type,
+        file_size=validation.file_size_bytes,
+        checksum=validation.sha256,
+        document_id=doc_id,
+        processing_generation=gen_2,
+        reclaim=True,
+    )
+
     embedded = _embedded()
     with pytest.raises(ProcessingOwnershipLostError):
         storage.save_embedded_document(
             doc_id,
-            token_1,
+            token_2,
             embedded,
             validation,
-            storage_key="staged://lifecycle-1",
+            storage_key="staged://lifecycle-2",
             extra_metadata=DEFAULT_EMBEDDING_FINGERPRINT.as_metadata(),
-            expected_generation=gen_1,
+            expected_generation=gen_2,
         )
 
     storage.save_embedded_document(
         doc_id,
-        token_2,
+        token_3,
         embedded,
         validation,
         storage_key="staged://lifecycle-2",
         extra_metadata=DEFAULT_EMBEDDING_FINGERPRINT.as_metadata(),
         expected_generation=gen_2,
     )
+
+    # Delayed G1 arriving after G2 completed (READY) is still rejected.
+    with pytest.raises(ProcessingOwnershipLostError):
+        storage.begin_processing(
+            board_id=board,
+            uploaded_by=user,
+            file_name=validation.file_name,
+            storage_key="staged://lifecycle-1",
+            mime_type=validation.mime_type,
+            file_size=validation.file_size_bytes,
+            checksum=validation.sha256,
+            document_id=doc_id,
+            processing_generation=gen_1,
+        )
 
     listed = storage.list_documents_by_board(board)
     assert [row.id for row in listed] == [str(doc_id)]

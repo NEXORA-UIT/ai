@@ -41,7 +41,7 @@ print('import-health-no-llm-client: PASS')
     env = os.environ.copy()
     env.update(
         GEMINI_API_KEY="synthetic-key",
-        GEMINI_CHAT_MODEL="gemini-3.8-flash",
+        GEMINI_CHAT_MODEL="gemini-3.5-flash-lite",
         AI_WARMUP_MODELS="0",
         RUN_CLOUD_TESTS="0",
     )

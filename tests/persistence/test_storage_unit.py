@@ -417,7 +417,11 @@ class TestLifecycleOperations:
                 reclaim=True,
             )
 
-    def test_claim_allows_reclaim_when_generation_rotates(self):
+    @pytest.mark.parametrize("db_status", ["PENDING", "PROCESSING", "READY", "FAILED"])
+    @pytest.mark.parametrize("reclaim", [False, True])
+    def test_claim_rejects_mismatched_generation_when_db_holds_newer_g2(
+        self, db_status, reclaim
+    ):
         mock_conn = MagicMock()
         mock_cur = MagicMock()
         mock_conn.__enter__.return_value = mock_conn
@@ -425,17 +429,56 @@ class TestLifecycleOperations:
 
         doc_id = str(uuid.uuid4())
         board_id = str(uuid.uuid4())
-        old_gen = str(uuid.uuid4())
-        new_gen = str(uuid.uuid4())
+        current_g2 = str(uuid.uuid4())
+        stale_g1 = str(uuid.uuid4())
         mock_cur.fetchone.side_effect = [
             None,
             (
                 doc_id,
                 board_id,
                 str(uuid.uuid4()),
-                "PROCESSING",
+                db_status,
+                str(uuid.uuid4()) if db_status == "PROCESSING" else None,
+                current_g2,
+                None,
+            ),
+        ]
+
+        storage = DocumentStorage(connection_factory=lambda: mock_conn)
+        with pytest.raises(ProcessingOwnershipLostError, match="generation"):
+            storage.claim_or_create_document(
+                board_id=board_id,
+                uploaded_by=uuid.uuid4(),
+                file_name="doc.txt",
+                storage_key="boards/b1/doc.txt",
+                mime_type="text/plain",
+                file_size=10,
+                checksum="abc",
+                document_id=doc_id,
+                processing_generation=stale_g1,
+                reclaim=reclaim,
+            )
+        executed = " ".join(call.args[0] for call in mock_cur.execute.call_args_list)
+        assert "UPDATE documents" not in executed
+
+    def test_claim_accepts_matching_current_generation_g2_and_blocks_duplicate(self):
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        doc_id = str(uuid.uuid4())
+        board_id = str(uuid.uuid4())
+        current_g2 = str(uuid.uuid4())
+        mock_cur.fetchone.side_effect = [
+            None,
+            (
+                doc_id,
+                board_id,
                 str(uuid.uuid4()),
-                old_gen,
+                "PENDING",
+                None,
+                current_g2,
                 None,
             ),
         ]
@@ -450,10 +493,37 @@ class TestLifecycleOperations:
             file_size=10,
             checksum="abc",
             document_id=doc_id,
-            processing_generation=new_gen,
+            processing_generation=current_g2,
             reclaim=False,
         )
         assert persisted_id == doc_id
+
+        # Duplicate active delivery for same G2 without reclaim is blocked (409)
+        mock_cur.fetchone.side_effect = [
+            None,
+            (
+                doc_id,
+                board_id,
+                str(uuid.uuid4()),
+                "PROCESSING",
+                str(uuid.uuid4()),
+                current_g2,
+                None,
+            ),
+        ]
+        with pytest.raises(DocumentProcessingConflictError):
+            storage.claim_or_create_document(
+                board_id=board_id,
+                uploaded_by=uuid.uuid4(),
+                file_name="doc.txt",
+                storage_key="boards/b1/doc.txt",
+                mime_type="text/plain",
+                file_size=10,
+                checksum="abc",
+                document_id=doc_id,
+                processing_generation=current_g2,
+                reclaim=False,
+            )
 
     def test_save_rejects_stale_generation(self):
         mock_conn = MagicMock()

@@ -16,9 +16,9 @@ Hỗ trợ đồng thời chế độ **Backend-owned** (có `document_id`, `pro
   - `board_id` (required, UUID): Board sở hữu tài liệu.
   - `uploaded_by` (required, UUID): User upload tài liệu.
   - `document_id` (optional, UUID): UUID do Backend tạo trước trong bảng `documents`.
-  - `processing_generation` (optional, UUID): Token thế hệ xử lý để phân biệt lần chạy cũ vs retry mới. Nếu Backend xoay sang UUID mới khi retry, AI tự động reclaim row đang `PROCESSING`.
-  - `storage_key` (optional, str <= 512): Key object gốc trên R2/FS do Backend giữ. **Quan trọng:** Khi caller truyền `storage_key` (non-empty), AI sẽ tự xóa file tạm staged local trong `finally` sau khi ingestion xong; khi bỏ trống (Swagger standalone), AI giữ file staged local.
-  - `reclaim` (optional, bool = `false`): Cho phép reclaim thủ công một row `PROCESSING` cùng `processing_generation`.
+  - `processing_generation` (optional, UUID): Token thế hệ xử lý do Backend đặt trên dòng `documents` trước khi gọi AI. Khi retry, Backend phải cập nhật `processing_generation` mới vào DB trước rồi mới gửi `POST /v1/documents`; AI kiểm tra dưới `FOR UPDATE` và từ chối `409` nếu `processing_generation` gửi lên lệch với DB (ngăn request cũ đến muộn ghi đè retry mới).
+  - `storage_key` (optional, str <= 512): Key object gốc trên R2/FS do Backend giữ. **Quan trọng:** Mỗi lượt Backend-owned/retry dùng thư mục staging tạm riêng (`<doc_id>/<attempt_id>`) để không đụng `FileExistsError`, và khi caller truyền `storage_key` (non-empty) AI sẽ tự xóa đúng thư mục attempt đó trong `finally`; khi bỏ trống (Swagger standalone), AI giữ file staged local.
+  - `reclaim` (optional, bool = `false`): Cho phép reclaim thủ công một row đang `PROCESSING` khớp cùng `processing_generation`.
 - **Guardrails mặc định trên API upload:**
   - Dung lượng file tối đa: `15 MB` (`15 * 1024 * 1024` bytes) → vượt giới hạn trả `413`.
   - Số trang tối đa (PDF/DOCX): `50` trang → vượt giới hạn trả `422`.
@@ -37,7 +37,7 @@ Hỗ trợ đồng thời chế độ **Backend-owned** (có `document_id`, `pro
 - **Error mapping chính:**
   - `401`: Sai/thiếu service key (`503` nếu server chưa cấu hình `AI_SERVICE_API_KEY`).
   - `404`: `document_id` đã bị soft-delete (`deleted_at IS NOT NULL`) hoặc thuộc board khác (`BoardMismatchError`).
-  - `409`: Tài liệu đang `PROCESSING` với cùng `processing_generation` và `reclaim=false`, hoặc lần chạy bị supersede bởi retry mới hơn (`ProcessingOwnershipLostError`).
+  - `409`: Tài liệu đang `PROCESSING` với cùng `processing_generation` và `reclaim=false`, `processing_generation` gửi lên lệch với DB hiện hành (request cũ đến muộn), hoặc bị supersede trước khi persist (`ProcessingOwnershipLostError`).
   - `413`: Vượt `15 MB`.
   - `415`: Định dạng không hỗ trợ.
   - `422`: File rỗng / lỗi validation / vượt `50` trang / vượt `100,000` ký tự / vi phạm FK (`board_id` hoặc `uploaded_by` không tồn tại).
