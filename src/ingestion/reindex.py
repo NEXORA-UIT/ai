@@ -116,6 +116,7 @@ def reindex_board(
                     document.uploaded_by,
                     storage=storage,
                     document_id=document.id,
+                    processing_generation=document.processing_generation,
                     reclaim=True,
                     embedder=embedder,
                     source_metadata=document,

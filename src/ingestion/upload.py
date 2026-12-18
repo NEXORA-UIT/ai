@@ -38,8 +38,11 @@ def stage_upload(
     attempt_id: UUID | str | None = None,
 ) -> ValidatedFile:
     basename = _safe_filename(filename)
-    doc_dir = root / str(document_id)
-    destination = doc_dir / str(attempt_id) if attempt_id is not None else doc_dir
+    destination = (
+        root / f"{document_id}-{attempt_id}"
+        if attempt_id is not None
+        else root / str(document_id)
+    )
     path = destination / basename
     root.mkdir(parents=True, exist_ok=True)
 
@@ -57,8 +60,6 @@ def stage_upload(
                     raise FileTooLargeError("Upload exceeds the configured size limit")
                 staged.write(chunk)
         _, mime_type, size = validate_file(staging_path, max_size_bytes=max_size_bytes)
-        if attempt_id is not None:
-            doc_dir.mkdir(parents=True, exist_ok=True)
         destination.mkdir()
         destination_created = True
         os.replace(staging_path, path)
@@ -67,9 +68,6 @@ def stage_upload(
         if destination_created:
             with suppress(OSError):
                 destination.rmdir()
-            if attempt_id is not None:
-                with suppress(OSError):
-                    doc_dir.rmdir()
         raise
     finally:
         if staging_path is not None:

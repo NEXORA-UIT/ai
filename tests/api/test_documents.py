@@ -458,3 +458,61 @@ def test_cleanup_staged_dir_never_deletes_concurrent_sibling_via_rmtree_race(
     assert not attempt_a.exists()
     assert concurrent_file.exists()
     assert concurrent_file.read_bytes() == b"attempt-b"
+
+
+def test_concurrent_upload_does_not_fail_when_sibling_cleans_up_during_mkdir(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from pathlib import Path
+
+    doc_id = UUID("55555555-5555-4555-8555-555555555555")
+    gen_1 = UUID("66666666-6666-4666-8666-666666666666")
+    gen_2 = UUID("77777777-7777-4777-8777-777777777777")
+    upload_root = tmp_path / "uploads"
+
+    # Seed an active attempt-a directory directly under upload_root.
+    attempt_a_file = upload_root / f"{doc_id}-attempt-a" / "doc.txt"
+    attempt_a_file.parent.mkdir(parents=True)
+    attempt_a_file.write_bytes(b"first")
+
+    monkeypatch.setattr(
+        documents_api,
+        "ingest_file_to_storage",
+        lambda **kw: (str(doc_id), SimpleNamespace(total_chunks=1, total_tokens=10)),
+    )
+
+    orig_mkdir = Path.mkdir
+    cleaned = False
+
+    def raced_mkdir(self: Path, mode=0o777, parents=False, exist_ok=False):
+        nonlocal cleaned
+        # Trigger when B creates its own flat staging dir right under upload_root.
+        if (
+            not cleaned
+            and not exist_ok
+            and self.parent == upload_root
+            and self.name.startswith(f"{doc_id}-")
+        ):
+            cleaned = True
+            documents_api._cleanup_staged_dir(attempt_a_file, upload_root)
+        return orig_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", raced_mkdir)
+
+    res = api_client.post(
+        "/v1/documents",
+        headers={"Authorization": f"Bearer {_API_KEY}"},
+        data={
+            "board_id": str(_BOARD_ID),
+            "uploaded_by": str(_UPLOADER_ID),
+            "document_id": str(doc_id),
+            "processing_generation": str(gen_2),
+            "storage_key": "boards/111/doc.txt",
+        },
+        files={"file": ("doc.txt", b"second", "text/plain")},
+    )
+
+    assert res.status_code == 201, res.text
+    assert res.json()["processing_generation"] == str(gen_2)
+    assert gen_1 != gen_2
+    assert list(upload_root.iterdir()) == []

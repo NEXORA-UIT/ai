@@ -21,6 +21,7 @@ class OriginalDocument:
     mime_type: str
     file_size: int
     checksum: str
+    processing_generation: str | None = None
 
 
 class ReindexStorage:
@@ -47,7 +48,7 @@ class ReindexStorage:
                 cursor.execute(
                     """
                     SELECT status='READY'::"DocumentStatus", metadata @> '{}'::jsonb,
-                           chunk_count
+                           chunk_count, processing_generation
                     FROM documents WHERE board_id=%s LIMIT 1
                     """,
                     (board_id,),
@@ -55,7 +56,8 @@ class ReindexStorage:
                 cursor.execute(
                     """
                     SELECT id::text,board_id::text,uploaded_by::text,file_name,
-                           storage_key,mime_type,file_size,checksum
+                           storage_key,mime_type,file_size,checksum,
+                           processing_generation::text
                     FROM documents WHERE board_id=%s AND deleted_at IS NULL
                     ORDER BY file_name,id
                 """,

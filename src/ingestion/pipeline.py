@@ -330,10 +330,21 @@ def ingest_file_to_storage(
     )
     resolved_storage_key = storage_key or f"local://{path.resolve().as_posix()}"
     if source_metadata is not None:
+        expected_gen = (
+            str(uuid.UUID(str(source_metadata.processing_generation)))
+            if source_metadata.processing_generation is not None
+            else None
+        )
+        provided_gen = (
+            str(uuid.UUID(str(processing_generation)))
+            if processing_generation is not None
+            else None
+        )
         if (
             str(board_id) != source_metadata.board_id
             or str(document_id) != source_metadata.id
             or str(uploaded_by) != source_metadata.uploaded_by
+            or provided_gen != expected_gen
             or (path.name, validated.mime_type, validated.size_bytes, sha256)
             != (
                 source_metadata.file_name,

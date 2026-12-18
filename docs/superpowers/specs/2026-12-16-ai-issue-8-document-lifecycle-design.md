@@ -59,7 +59,7 @@ Giữ ranh giới sạch giữa các tầng trong `ai/`:
       4. Nếu claim có `processing_generation` thì `documents.processing_generation == processing_generation`
     - Nếu bất kỳ điều kiện nào không khớp -> raise `ProcessingOwnershipLostError` (HTTP `409`), tuyệt đối **không** ghi đè retry mới hơn hoặc làm sống lại tài liệu đã xóa.
 - **Dọn file tạm:**
-  - Mỗi lượt upload/retry có `document_id` hoặc `storage_key` được stage vào thư mục tạm riêng theo attempt (`<doc_id>/<attempt_id>`) trước khi vào PostgreSQL để tránh xung đột file tạm trước lock DB.
+  - Mỗi lượt upload/retry có `document_id` hoặc `storage_key` được stage vào thư mục tạm độc lập ngay dưới `AI_UPLOAD_DIRECTORY` (`<doc_id>-<attempt_id>`) trước khi vào PostgreSQL để tránh xung đột `FileExistsError`/`FileNotFoundError` giữa các lượt đồng thời.
   - Khi caller truyền `storage_key` (Backend `be#10` giữ binary gốc trên R2/FS), `upload_document` phải luôn xóa file và thư mục attempt tạm `staged` bằng `rmdir()` nguyên tử (không dùng `shutil.rmtree` để tránh race xóa nhầm lượt upload mới) trong khối `finally` bất kể thành công hay lỗi.
   - Khi không truyền `storage_key` (chế độ Swagger standalone), giữ file ở `AI_UPLOAD_DIRECTORY` (ứng với `local://...`) để CLI `reindex_board` vẫn đọc được file gốc nếu cần.
 - **Guardrails Kích thước & Nội dung:**
