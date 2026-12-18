@@ -157,7 +157,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
 
     # Late request carrying G1 must be rejected and must NOT overwrite G2.
     with pytest.raises(ProcessingOwnershipLostError):
-        storage.begin_processing(
+        storage.claim_or_create_document(
             board_id=board,
             uploaded_by=user,
             file_name=validation.file_name,
@@ -171,7 +171,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
         )
 
     # Request carrying current G2 succeeds.
-    claimed_id_2, token_2 = storage.begin_processing(
+    claimed_id_2, token_2 = storage.claim_or_create_document(
         board_id=board,
         uploaded_by=user,
         file_name=validation.file_name,
@@ -186,7 +186,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
 
     # Concurrent duplicate request for same G2 without reclaim returns conflict.
     with pytest.raises(DocumentProcessingConflictError):
-        storage.begin_processing(
+        storage.claim_or_create_document(
             board_id=board,
             uploaded_by=user,
             file_name=validation.file_name,
@@ -199,7 +199,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
         )
 
     # Reclaiming active G2 mints a new token and invalidates token_2.
-    _, token_3 = storage.begin_processing(
+    _, token_3 = storage.claim_or_create_document(
         board_id=board,
         uploaded_by=user,
         file_name=validation.file_name,
@@ -237,7 +237,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
     # Delayed G1 or missing generation arriving after G2 completed (READY) is rejected.
     for candidate_gen in (gen_1, None):
         with pytest.raises(ProcessingOwnershipLostError):
-            storage.begin_processing(
+            storage.claim_or_create_document(
                 board_id=board,
                 uploaded_by=user,
                 file_name=validation.file_name,
@@ -272,7 +272,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
     assert storage.list_document_chunks(doc_id, board) is None
 
     with pytest.raises(DocumentDeletedError):
-        storage.begin_processing(
+        storage.claim_or_create_document(
             board_id=board,
             uploaded_by=user,
             file_name=validation.file_name,
@@ -281,6 +281,7 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
             file_size=validation.file_size_bytes,
             checksum=validation.sha256,
             document_id=doc_id,
+            processing_generation=gen_2,
         )
 
 
@@ -290,7 +291,7 @@ def test_real_missing_board_foreign_key_raises_storage_validation_error(
     storage, _board, _other_board, user = prisma_lifecycle_database
     validation = _validation()
     with pytest.raises(StorageValidationError):
-        storage.begin_processing(
+        storage.claim_or_create_document(
             board_id=uuid4(),
             uploaded_by=user,
             file_name=validation.file_name,
