@@ -419,8 +419,9 @@ class TestLifecycleOperations:
 
     @pytest.mark.parametrize("db_status", ["PENDING", "PROCESSING", "READY", "FAILED"])
     @pytest.mark.parametrize("reclaim", [False, True])
-    def test_claim_rejects_mismatched_generation_when_db_holds_newer_g2(
-        self, db_status, reclaim
+    @pytest.mark.parametrize("incoming_gen", ["stale-g1", None])
+    def test_claim_rejects_mismatched_or_missing_generation_when_db_holds_g2(
+        self, db_status, reclaim, incoming_gen
     ):
         mock_conn = MagicMock()
         mock_cur = MagicMock()
@@ -430,7 +431,7 @@ class TestLifecycleOperations:
         doc_id = str(uuid.uuid4())
         board_id = str(uuid.uuid4())
         current_g2 = str(uuid.uuid4())
-        stale_g1 = str(uuid.uuid4())
+        stale_g1 = str(uuid.uuid4()) if incoming_gen == "stale-g1" else None
         mock_cur.fetchone.side_effect = [
             None,
             (

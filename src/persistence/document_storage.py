@@ -297,7 +297,6 @@ class DocumentStorage:
 
                     if (
                         existing_generation is not None
-                        and generation_str is not None
                         and generation_str != existing_generation
                     ):
                         raise ProcessingOwnershipLostError(

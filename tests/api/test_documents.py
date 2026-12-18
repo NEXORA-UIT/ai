@@ -409,3 +409,52 @@ def test_concurrent_retry_or_duplicate_uses_isolated_staging_and_maps_409(
     assert len(staged_paths) == 2
     assert staged_paths[0] != staged_paths[1]
     assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_cleanup_staged_dir_never_deletes_concurrent_sibling_via_rmtree_race(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from pathlib import Path
+
+    upload_root = tmp_path / "uploads"
+    doc_dir = upload_root / "55555555-5555-4555-8555-555555555555"
+    attempt_a = doc_dir / "attempt-a"
+    attempt_a.mkdir(parents=True)
+    file_a = attempt_a / "doc.txt"
+    file_a.write_bytes(b"attempt-a")
+
+    concurrent_file = doc_dir / "attempt-b" / "doc.txt"
+    created = False
+
+    def spawn_attempt_b() -> None:
+        nonlocal created
+        if not created:
+            concurrent_file.parent.mkdir(parents=True, exist_ok=True)
+            concurrent_file.write_bytes(b"attempt-b")
+            created = True
+
+    orig_iterdir = Path.iterdir
+    orig_rmdir = Path.rmdir
+
+    def raced_iterdir(self: Path):
+        entries = list(orig_iterdir(self))
+        if self == doc_dir and not entries:
+            # Simulate concurrent upload B creating its subdir right after empty check.
+            spawn_attempt_b()
+        return iter(entries)
+
+    def raced_rmdir(self: Path) -> None:
+        orig_rmdir(self)
+        if self == attempt_a:
+            # Also simulate upload B arriving immediately before doc_dir.rmdir().
+            spawn_attempt_b()
+
+    monkeypatch.setattr(Path, "iterdir", raced_iterdir)
+    monkeypatch.setattr(Path, "rmdir", raced_rmdir)
+
+    documents_api._cleanup_staged_dir(file_a, upload_root)
+
+    assert not file_a.exists()
+    assert not attempt_a.exists()
+    assert concurrent_file.exists()
+    assert concurrent_file.read_bytes() == b"attempt-b"

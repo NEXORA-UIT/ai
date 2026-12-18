@@ -16,8 +16,8 @@ Hỗ trợ đồng thời chế độ **Backend-owned** (có `document_id`, `pro
   - `board_id` (required, UUID): Board sở hữu tài liệu.
   - `uploaded_by` (required, UUID): User upload tài liệu.
   - `document_id` (optional, UUID): UUID do Backend tạo trước trong bảng `documents`.
-  - `processing_generation` (optional, UUID): Token thế hệ xử lý do Backend đặt trên dòng `documents` trước khi gọi AI. Khi retry, Backend phải cập nhật `processing_generation` mới vào DB trước rồi mới gửi `POST /v1/documents`; AI kiểm tra dưới `FOR UPDATE` và từ chối `409` nếu `processing_generation` gửi lên lệch với DB (ngăn request cũ đến muộn ghi đè retry mới).
-  - `storage_key` (optional, str <= 512): Key object gốc trên R2/FS do Backend giữ. **Quan trọng:** Mỗi lượt Backend-owned/retry dùng thư mục staging tạm riêng (`<doc_id>/<attempt_id>`) để không đụng `FileExistsError`, và khi caller truyền `storage_key` (non-empty) AI sẽ tự xóa đúng thư mục attempt đó trong `finally`; khi bỏ trống (Swagger standalone), AI giữ file staged local.
+  - `processing_generation` (optional, UUID): Token thế hệ xử lý do Backend đặt trên dòng `documents` trước khi gọi AI. Khi retry, Backend phải cập nhật `processing_generation` mới vào DB trước rồi mới gửi `POST /v1/documents`; AI kiểm tra dưới `FOR UPDATE` và từ chối `409` nếu DB đã có `processing_generation` mà request gửi lên lệch hoặc bỏ trống `processing_generation` (ngăn request cũ/thiếu generation ghi đè retry mới).
+  - `storage_key` (optional, str <= 512): Key object gốc trên R2/FS do Backend giữ. **Quan trọng:** Mỗi lượt Backend-owned/retry dùng thư mục staging tạm riêng (`<doc_id>/<attempt_id>`) để không đụng `FileExistsError`, và khi caller truyền `storage_key` (non-empty) AI sẽ tự xóa đúng file và thư mục attempt đó bằng `rmdir()` (chỉ xóa khi thực sự rỗng) trong `finally`; khi bỏ trống (Swagger standalone), AI giữ file staged local.
   - `reclaim` (optional, bool = `false`): Cho phép reclaim thủ công một row đang `PROCESSING` khớp cùng `processing_generation`.
 - **Guardrails mặc định trên API upload:**
   - Dung lượng file tối đa: `15 MB` (`15 * 1024 * 1024` bytes) → vượt giới hạn trả `413`.

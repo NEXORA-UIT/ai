@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import uuid
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -218,9 +217,9 @@ def _cleanup_staged_dir(path: Path, upload_root: Path) -> None:
     parent = path.parent
     while parent != parent.parent:
         try:
-            if parent.resolve() == resolved_root or any(parent.iterdir()):
+            if parent.resolve() == resolved_root:
                 break
-            shutil.rmtree(parent, ignore_errors=True)
+            parent.rmdir()
         except OSError:
             break
         parent = parent.parent

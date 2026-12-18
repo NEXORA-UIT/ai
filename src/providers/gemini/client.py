@@ -22,7 +22,7 @@ from src.providers.llm.contracts import (
     LlmTransportError,
 )
 
-DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_CHAT_MODEL = "gemini-4-hydrogen"
 _VALID_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 

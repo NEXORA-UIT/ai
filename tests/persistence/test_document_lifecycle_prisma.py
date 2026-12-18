@@ -234,19 +234,21 @@ def test_real_lifecycle_generation_g2_first_rejects_late_g1_and_soft_deletes(
         expected_generation=gen_2,
     )
 
-    # Delayed G1 arriving after G2 completed (READY) is still rejected.
-    with pytest.raises(ProcessingOwnershipLostError):
-        storage.begin_processing(
-            board_id=board,
-            uploaded_by=user,
-            file_name=validation.file_name,
-            storage_key="staged://lifecycle-1",
-            mime_type=validation.mime_type,
-            file_size=validation.file_size_bytes,
-            checksum=validation.sha256,
-            document_id=doc_id,
-            processing_generation=gen_1,
-        )
+    # Delayed G1 or missing generation arriving after G2 completed (READY) is rejected.
+    for candidate_gen in (gen_1, None):
+        with pytest.raises(ProcessingOwnershipLostError):
+            storage.begin_processing(
+                board_id=board,
+                uploaded_by=user,
+                file_name=validation.file_name,
+                storage_key="staged://lifecycle-1",
+                mime_type=validation.mime_type,
+                file_size=validation.file_size_bytes,
+                checksum=validation.sha256,
+                document_id=doc_id,
+                processing_generation=candidate_gen,
+                reclaim=True,
+            )
 
     listed = storage.list_documents_by_board(board)
     assert [row.id for row in listed] == [str(doc_id)]
