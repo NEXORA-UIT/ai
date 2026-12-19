@@ -14,7 +14,8 @@
 
 - Header for AI → Backend internal calls: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`, `Accept: application/json`, `follow_redirects=False`, timeout `BACKEND_INTERNAL_TIMEOUT_SECONDS` (default `10.0s`).
 - Gemini-only LLM, no fallback provider, no automatic retry/backoff.
-- Dynamic bounds **only** when GitHub tools are active (`has_github_tools=True`): `Limits(max_model_calls=8, max_tool_calls=6, max_seconds=60.0)`, `LlmBudget(45.0)`, `thinking_level="low"`. Inactive Boards & RAG `/v1/answer` keep `5/3/40.0s`, `30.0s`, `"medium"`.
+- Dynamic bounds **only** when GitHub tools are active (`has_github_tools=True`): `Limits(max_model_calls=8, max_tool_calls=6, max_seconds=60.0, max_context_chars=24_000)`, `LlmBudget(45.0)`, `thinking_level="low"`. Inactive Boards & RAG `/v1/answer` keep `5/3/40.0s`, `max_context_chars=12_000`, `30.0s`, `"medium"`.
+- In `src/api/agent.py`: map `PermissionError` (from `github_enabled=True` discovery `401/403`) to `HTTP 502` (`"GitHub integration authentication failed"`), never leaking secrets or raw bodies.
 - File content cap: `MAX_GITHUB_FILE_CHARS = 12_000`; `github_get_recent_activity` default `limit=20` (`1 <= limit <= 50`).
 - Zero secrets/tokens/raw HTTP bodies in logs, tool errors, or LLM context.
 - Ruff `line-length = 88`, `select = ["E", "F", "I", "B", "UP"]`; product code/messages in English, GitHub comments/specs/plans/handovers in Vietnamese.
