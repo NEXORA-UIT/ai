@@ -310,6 +310,12 @@ class _RequestEvidence:
         items: tuple[GitHubEvidence, ...],
         formatter: Callable[[Sequence[str]], str] | None = None,
     ) -> str:
+        remaining = self.limits.max_context_chars - self._context_chars
+        if remaining <= 0:
+            return (
+                "GitHub context budget exhausted; answer using already "
+                "retrieved evidence."
+            )
         labels: list[str] = []
         for item in items:
             key = (item.repository, item.kind, item.path or item.identifier or "")
@@ -327,7 +333,15 @@ class _RequestEvidence:
                     title=item.title,
                 )
             labels.append(f"[{label}]")
-        return formatter(labels) if formatter is not None else ""
+        content = formatter(labels) if formatter is not None else ""
+        if len(content) > remaining:
+            suffix = "\n... [truncated due to context budget]"
+            if remaining <= len(suffix):
+                content = content[:remaining]
+            else:
+                content = content[: remaining - len(suffix)] + suffix
+        self._context_chars += len(content)
+        return content
 
 
 def run(

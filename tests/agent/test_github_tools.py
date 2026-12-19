@@ -214,3 +214,25 @@ def test_arg_validators_and_error_json() -> None:
     assert github_overview_tool_schema()["name"] == "github_get_repo_overview"
     assert github_read_file_tool_schema()["name"] == "github_read_file"
     assert github_activity_tool_schema()["name"] == "github_get_recent_activity"
+
+
+def test_format_repo_overview_caps_entries_at_limit() -> None:
+    from src.agent.github_tools import MAX_GITHUB_OVERVIEW_ENTRIES
+
+    entries = tuple(
+        GitHubTreeEntry(f"src/file_{i}.py", "file")
+        for i in range(MAX_GITHUB_OVERVIEW_ENTRIES + 25)
+    )
+    overview = GitHubRepoOverview(
+        board_id="board-1",
+        repository="NEXORA-UIT/ai",
+        branch="staging",
+        path="",
+        truncated=False,
+        entries=entries,
+    )
+    text = format_repo_overview(overview, labels=["[G1]"])
+    assert "truncated: true" in text
+    assert f"src/file_{MAX_GITHUB_OVERVIEW_ENTRIES - 1}.py" in text
+    assert f"src/file_{MAX_GITHUB_OVERVIEW_ENTRIES}.py" not in text
+    assert f"truncated to {MAX_GITHUB_OVERVIEW_ENTRIES} entries" in text

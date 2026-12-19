@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from types import TracebackType
 from typing import Any, Self
@@ -43,7 +44,11 @@ class HttpGitHubDataProvider(GitHubDataProvider):
             raw_timeout = os.environ.get("BACKEND_INTERNAL_TIMEOUT_SECONDS")
             if raw_timeout and raw_timeout.strip():
                 try:
-                    resolved_timeout = float(raw_timeout.strip())
+                    parsed_timeout = float(raw_timeout.strip())
+                    if math.isfinite(parsed_timeout) and parsed_timeout > 0:
+                        resolved_timeout = parsed_timeout
+                    else:
+                        resolved_timeout = DEFAULT_TIMEOUT_SECONDS
                 except ValueError:
                     resolved_timeout = DEFAULT_TIMEOUT_SECONDS
             else:

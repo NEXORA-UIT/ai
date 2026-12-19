@@ -53,7 +53,13 @@ from src.agent.runner import (
     run,
 )
 from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
-from src.agent.tools import TOOL_NAME, check_board_scope, tool_schema, validate_query
+from src.agent.tools import (
+    TOOL_NAME,
+    EvidenceScopeError,
+    check_board_scope,
+    tool_schema,
+    validate_query,
+)
 from src.persistence.board_index import board_kb_operation
 from src.providers.llm.adapters import SessionModel
 from src.providers.llm.contracts import LlmConfigurationError
@@ -157,19 +163,26 @@ def build_default_tool_registry(
                 overview = github_provider.get_repo_tree(
                     ctx.board_id, repo, path=safe_path
                 )
+                check_board_scope(overview.board_id, ctx.board_id)
+                resolve_allowed_repo(overview.repository, allowlist)
+                safe_returned_path = validate_safe_repo_path(
+                    overview.path, allow_empty=True
+                )
+                normalized_overview = replace(overview, path=safe_returned_path)
             except GitHubToolError as exc:
                 return ToolExecutionResult(content=format_github_tool_error(exc))
-            check_board_scope(overview.board_id, ctx.board_id)
             ev = GitHubEvidence(
-                repository=overview.repository,
+                repository=normalized_overview.repository,
                 kind="repo",
-                path=overview.path or None,
-                title=f"{overview.repository} ({overview.branch})",
+                path=normalized_overview.path or None,
+                title=(
+                    f"{normalized_overview.repository} ({normalized_overview.branch})"
+                ),
             )
             return ToolExecutionResult(
                 evidence_github=(ev,),
-                github_formatter=lambda labels, ov=overview: format_repo_overview(
-                    ov, labels=labels
+                github_formatter=lambda labels, ov=normalized_overview: (
+                    format_repo_overview(ov, labels=labels)
                 ),
             )
 
@@ -188,21 +201,24 @@ def build_default_tool_registry(
                     end_line=parsed["end_line"],
                 )
                 check_board_scope(file_slice.board_id, ctx.board_id)
+                resolve_allowed_repo(file_slice.repository, allowlist)
+                safe_returned_path = validate_safe_repo_path(file_slice.path)
+                normalized_file_slice = replace(file_slice, path=safe_returned_path)
                 # Run binary/redaction/truncation checks before registering evidence.
-                format_file_slice(file_slice)
+                format_file_slice(normalized_file_slice)
             except GitHubToolError as exc:
                 return ToolExecutionResult(content=format_github_tool_error(exc))
             ev = GitHubEvidence(
-                repository=file_slice.repository,
+                repository=normalized_file_slice.repository,
                 kind="file",
-                path=file_slice.path,
-                url=file_slice.url,
-                title=file_slice.path,
+                path=normalized_file_slice.path,
+                url=normalized_file_slice.url,
+                title=normalized_file_slice.path,
             )
             return ToolExecutionResult(
                 evidence_github=(ev,),
-                github_formatter=lambda labels, fs=file_slice: format_file_slice(
-                    fs, labels=labels
+                github_formatter=lambda labels, fs=normalized_file_slice: (
+                    format_file_slice(fs, labels=labels)
                 ),
             )
 
@@ -322,6 +338,13 @@ def _discover_active_github_repos(
 ) -> tuple[GitHubRepoSummary, ...]:
     try:
         repos = provider.list_active_repos(board_id)
+    except EvidenceScopeError:
+        if github_enabled is True:
+            raise
+        logger.warning(
+            "Disabling GitHub tools after discovery Board scope validation failure"
+        )
+        return ()
     except GitHubToolError as exc:
         if github_enabled is True and exc.code == "revoked":
             raise PermissionError("GitHub integration authentication failed") from None

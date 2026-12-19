@@ -206,3 +206,14 @@ def test_constructor_rejects_empty_config() -> None:
         HttpGitHubDataProvider("", "key")
     with pytest.raises(ValueError):
         HttpGitHubDataProvider("http://localhost", "   ")
+
+
+@pytest.mark.parametrize("raw_timeout", ["0", "-5", "inf", "-inf", "nan", "abc"])
+def test_invalid_timeout_env_falls_back_to_default(
+    monkeypatch: pytest.MonkeyPatch, raw_timeout: str
+) -> None:
+    from src.agent.http_github_provider import DEFAULT_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("BACKEND_INTERNAL_TIMEOUT_SECONDS", raw_timeout)
+    with HttpGitHubDataProvider("http://localhost:3000", "key") as provider:
+        assert provider._client.timeout.read == DEFAULT_TIMEOUT_SECONDS

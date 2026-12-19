@@ -22,6 +22,7 @@ GITHUB_READ_FILE_TOOL_NAME = "github_read_file"
 GITHUB_ACTIVITY_TOOL_NAME = "github_get_recent_activity"
 
 MAX_GITHUB_FILE_CHARS = 12_000
+MAX_GITHUB_OVERVIEW_ENTRIES = 200
 DEFAULT_GITHUB_ACTIVITY_LIMIT = 20
 MAX_GITHUB_ACTIVITY_LIMIT = 50
 _MAX_REPO_PATH_LENGTH = 512
@@ -336,17 +337,21 @@ def format_repo_overview(
     safe_entries = [
         entry for entry in overview.entries if not is_forbidden_repo_path(entry.path)
     ]
+    truncated = overview.truncated or len(safe_entries) > MAX_GITHUB_OVERVIEW_ENTRIES
+    visible_entries = safe_entries[:MAX_GITHUB_OVERVIEW_ENTRIES]
     lines = [
         _UNTRUSTED_HEADER,
         f"{label_prefix}Repository overview: {overview.repository} "
         f"(branch: {overview.branch}, path: {overview.path or '/'}, "
-        f"truncated: {str(overview.truncated).lower()})",
+        f"truncated: {str(truncated).lower()})",
     ]
-    if not safe_entries:
+    if not visible_entries:
         lines.append("- (no visible entries)")
     else:
-        for entry in safe_entries:
+        for entry in visible_entries:
             lines.append(f"- ({entry.type}) {entry.path}")
+        if len(safe_entries) > MAX_GITHUB_OVERVIEW_ENTRIES:
+            lines.append(f"- ... (truncated to {MAX_GITHUB_OVERVIEW_ENTRIES} entries)")
     return "\n".join(lines)
 
 

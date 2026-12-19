@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.agent.service import AgentModelConfigurationError, chat_with_agent
+from src.agent.tools import EvidenceScopeError
 from src.api.config import (
     AGENT_CHAT_ROUTE_PATH,
     API_V1_PREFIX,
@@ -43,6 +44,7 @@ logger = logging.getLogger("uvicorn.error")
         401: {"description": "Missing or invalid service key"},
         422: {"description": "Invalid question, Board ID, or limits"},
         500: {"description": "Agent execution failed"},
+        502: {"description": "GitHub integration authentication or scope error"},
         503: {"description": "AI database or model configuration is unavailable"},
     },
     dependencies=[Depends(require_service_key)],
@@ -73,6 +75,11 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="GitHub integration authentication failed",
+        ) from exc
+    except EvidenceScopeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream evidence scope validation failed",
         ) from exc
     except ValueError as exc:
         raise HTTPException(

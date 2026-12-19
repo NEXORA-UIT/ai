@@ -164,3 +164,53 @@ def test_github_tool_evidence_scope_error_aborts_turn() -> None:
     assert result.status == "evidence_scope_error"
     assert result.answer is None
     assert result.github_references == ()
+
+
+def test_github_context_budget_truncates_and_skips_new_evidence() -> None:
+    from src.agent.runner import Limits
+
+    registry = ToolRegistry()
+
+    def handle_read(ctx, args, lim):
+        path = json.loads(args)["path"]
+        ev = GitHubEvidence(repository="NEXORA-UIT/ai", kind="file", path=path)
+        body = "x" * 200
+        return ToolExecutionResult(
+            evidence_github=(ev,),
+            github_formatter=lambda labels, b=body: f"{labels[0]} {b}",
+        )
+
+    registry.register(
+        GITHUB_READ_FILE_TOOL_NAME,
+        lambda _lim: github_read_file_tool_schema(),
+        handle_read,
+    )
+    model = ScriptedModel(
+        ModelReply(
+            tool_calls=(
+                ToolCall("call-1", GITHUB_READ_FILE_TOOL_NAME, '{"path":"a.py"}'),
+            )
+        ),
+        ModelReply(
+            tool_calls=(
+                ToolCall("call-2", GITHUB_READ_FILE_TOOL_NAME, '{"path":"b.py"}'),
+            )
+        ),
+        ModelReply("Summarized from a.py [G1]."),
+    )
+    result = run(
+        "Read files",
+        CONTEXT,
+        model=model,
+        tool_registry=registry,
+        limits=Limits(max_context_chars=120),
+    )
+
+    assert result.status == "answered"
+    assert len(result.github_references) == 1
+    assert result.github_references[0].path == "a.py"
+    first_tool_msg = model.requests[1][0][-1].content
+    second_tool_msg = model.requests[2][0][-1].content
+    assert len(first_tool_msg) <= 120
+    assert "truncated due to context budget" in first_tool_msg
+    assert "context budget exhausted" in second_tool_msg

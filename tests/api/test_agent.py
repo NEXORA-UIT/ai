@@ -275,3 +275,21 @@ def test_agent_chat_maps_github_permission_error_to_502(monkeypatch):
     assert res.status_code == 502
     assert res.json() == {"detail": "GitHub integration authentication failed"}
     assert "internal_key_mismatch" not in res.text
+
+
+def test_agent_chat_maps_evidence_scope_error_to_502_not_422(monkeypatch):
+    from src.agent.tools import EvidenceScopeError
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    with patch(
+        "src.api.agent.chat_with_agent",
+        side_effect=EvidenceScopeError("evidence_scope_error"),
+    ):
+        with TestClient(create_app()) as client:
+            res = _post(client, github_enabled=True)
+            schema = client.get("/openapi.json").json()
+
+    assert res.status_code == 502
+    assert res.json() == {"detail": "Upstream evidence scope validation failed"}
+    post_responses = schema["paths"]["/v1/agent/chat"]["post"]["responses"]
+    assert "502" in post_responses
