@@ -166,6 +166,9 @@ class HttpBoardDataProvider(BoardDataProvider):
                 list_name=str(c.get("list_name", "")),
                 due_date=str(c["due_date"]) if c.get("due_date") else None,
                 is_overdue=bool(c.get("is_overdue", False)),
+                card_key=str(c["card_key"]) if c.get("card_key") else None,
+                list_id=str(c["list_id"]) if c.get("list_id") else None,
+                updated_at=str(c["updated_at"]) if c.get("updated_at") else None,
             )
             for c in (data.get("cards") or ())
         )

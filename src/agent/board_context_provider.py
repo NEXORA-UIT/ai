@@ -43,6 +43,8 @@ class MemberWorkloadItem:
     specialty: str | None = None
     skills: tuple[str, ...] = ()
     max_active_cards: int | None = None
+    headline: str | None = None
+    user_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
