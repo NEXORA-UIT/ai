@@ -185,3 +185,308 @@ def test_chat_with_agent_closes_locally_resolved_board_provider(monkeypatch):
     chat_with_agent("Question", BOARD_ID, model=model, retriever=retriever)
 
     assert closed == [True]
+
+
+def test_chat_with_agent_github_enabled_false_skips_discovery():
+    called = []
+
+    class FakeGitHub:
+        def list_active_repos(self, board_id: str):
+            called.append(board_id)
+            raise AssertionError("Must not call discovery when github_enabled=False")
+
+    result = chat_with_agent(
+        "Hello",
+        BOARD_ID,
+        model=FakeModel([ModelReply(text="Done."), ModelReply(text="Done.")]),
+        retriever=FakeRetriever([]),
+        github_provider=FakeGitHub(),
+        github_enabled=False,
+    )
+    assert called == []
+    assert result.status == "tool_required"
+
+
+def test_chat_with_agent_github_discovery_degrades_or_raises_on_revoked():
+    from src.agent.github_provider import GitHubToolError
+
+    class FailingGitHub:
+        def __init__(self, code: str):
+            self.code = code
+
+        def list_active_repos(self, board_id: str):
+            raise GitHubToolError(self.code, "boom")
+
+    # Auto-detect (None) degrades cleanly even on 401/403 or 404.
+    for code in ("revoked", "not_found", "timeout"):
+        res = chat_with_agent(
+            "Hello",
+            BOARD_ID,
+            model=FakeModel([ModelReply(text="ok"), ModelReply(text="ok")]),
+            retriever=FakeRetriever([]),
+            github_provider=FailingGitHub(code),
+            github_enabled=None,
+        )
+        assert res.status == "tool_required"
+
+    # Explicit github_enabled=True raises PermissionError on 401/403 (revoked).
+    with pytest.raises(PermissionError):
+        chat_with_agent(
+            "Hello",
+            BOARD_ID,
+            model=FakeModel([ModelReply(text="ok")]),
+            retriever=FakeRetriever([]),
+            github_provider=FailingGitHub("revoked"),
+            github_enabled=True,
+        )
+
+
+def test_chat_with_agent_github_active_registers_tools_and_uses_github_profile(
+    monkeypatch,
+):
+    from src.agent.github_provider import (
+        GitHubActivityItem,
+        GitHubActivityResult,
+        GitHubFileSlice,
+        GitHubRepoOverview,
+        GitHubRepoSummary,
+        GitHubToolError,
+        GitHubTreeEntry,
+    )
+
+    session_kwargs = {}
+
+    class FakeSession:
+        def complete(self, req):
+            raise AssertionError("Not called with injected model")
+
+    def fake_create_session(*, clock=None, **kwargs):
+        session_kwargs.update(kwargs)
+        return FakeSession()
+
+    monkeypatch.setattr("src.agent.service.create_llm_session", fake_create_session)
+
+    class FakeGitHub:
+        def list_active_repos(self, board_id: str):
+            return (
+                GitHubRepoSummary("NEXORA-UIT/ai", "staging", "LOCAL_SKIPPED", True),
+            )
+
+        def get_repo_tree(self, board_id, repo, *, path=""):
+            return GitHubRepoOverview(
+                board_id,
+                repo,
+                "staging",
+                path,
+                False,
+                (GitHubTreeEntry("src/main.py", "file"),),
+            )
+
+        def read_repo_file(
+            self, board_id, repo, path, *, start_line=None, end_line=None
+        ):
+            if path == "missing.py":
+                raise GitHubToolError("not_found", "File not found.")
+            return GitHubFileSlice(
+                board_id, repo, "staging", path, "def create_app(): pass"
+            )
+
+        def get_recent_activity(self, board_id, *, repo=None, limit=20):
+            return GitHubActivityResult(
+                board_id,
+                repo,
+                (GitHubActivityItem("NEXORA-UIT/ai", "commit", "aaa111", "init"),),
+            )
+
+    seen_tools = []
+
+    class ToolModel:
+        def __init__(self):
+            self.replies = [
+                ModelReply(
+                    tool_calls=(
+                        ToolCall("c1", "github_read_file", '{"path":"missing.py"}'),
+                    )
+                ),
+                ModelReply(
+                    tool_calls=(
+                        ToolCall("c2", "github_read_file", '{"path":"src/main.py"}'),
+                    )
+                ),
+                ModelReply(text="Found create_app in src/main.py [G1]."),
+            ]
+
+        def complete(self, messages, *, tools=None, tool=None):
+            seen_tools.append([t["name"] for t in (tools or ())])
+            return self.replies.pop(0)
+
+    captured_limits = []
+    from src.agent import service as agent_service
+
+    orig_run = agent_service.run
+
+    def spy_run(*args, **kwargs):
+        captured_limits.append(kwargs["limits"])
+        return orig_run(*args, **kwargs)
+
+    monkeypatch.setattr("src.agent.service.run", spy_run)
+
+    # First verify active GitHub sets 8/6/60s, max_context_chars=24000, and answers.
+    res = chat_with_agent(
+        "Read src/main.py",
+        BOARD_ID,
+        model=ToolModel(),
+        retriever=FakeRetriever([]),
+        github_provider=FakeGitHub(),
+    )
+    assert res.status == "answered"
+    assert [r.label for r in res.github_references] == ["[G1]"]
+    assert set(seen_tools[0]) >= {
+        "github_get_repo_overview",
+        "github_read_file",
+        "github_get_recent_activity",
+    }
+    lim = captured_limits[0]
+    assert (lim.max_model_calls, lim.max_tool_calls, lim.max_seconds) == (8, 6, 60.0)
+    assert lim.max_context_chars == 24_000
+
+    # Also verify create_llm_session receives low / 45.0 when model is not injected.
+    class BrokenSession:
+        def complete(self, req):
+            return ModelReply(text="stop")
+
+    monkeypatch.setattr(
+        "src.agent.service.create_llm_session",
+        lambda *, clock=None, **kw: session_kwargs.update(kw) or BrokenSession(),
+    )
+    chat_with_agent(
+        "Check repo",
+        BOARD_ID,
+        retriever=FakeRetriever([]),
+        github_provider=FakeGitHub(),
+    )
+    assert session_kwargs["thinking_level"] == "low"
+    assert session_kwargs["budget_seconds"] == 45.0
+
+
+def test_discovery_scope_error_degrades_on_auto_and_raises_when_explicit() -> None:
+    from src.agent.tools import EvidenceScopeError
+
+    class BadScopeGitHub:
+        def list_active_repos(self, board_id):
+            raise EvidenceScopeError("evidence_scope_error")
+
+        def get_repo_tree(self, board_id, repo, *, path=""):
+            raise AssertionError("should not be called")
+
+        def read_repo_file(
+            self, board_id, repo, path, *, start_line=None, end_line=None
+        ):
+            raise AssertionError("should not be called")
+
+        def get_recent_activity(self, board_id, *, repo=None, limit=20):
+            raise AssertionError("should not be called")
+
+    seen_tools = []
+
+    class CaptureModel:
+        def complete(self, messages, *, tools=None, tool=None):
+            seen_tools.append([t["name"] for t in (tools or ())])
+            return ModelReply(text="INSUFFICIENT_EVIDENCE")
+
+    # Auto-detect (None) disables GitHub tools cleanly instead of leaking HTTP 422.
+    res = chat_with_agent(
+        "Check repo",
+        BOARD_ID,
+        model=CaptureModel(),
+        retriever=FakeRetriever([]),
+        github_provider=BadScopeGitHub(),
+        github_enabled=None,
+    )
+    assert res.status == "tool_required"
+    assert not any(name.startswith("github_") for name in seen_tools[0])
+
+    # Explicit github_enabled=True propagates EvidenceScopeError (mapped to 502 in API).
+    with pytest.raises(EvidenceScopeError):
+        chat_with_agent(
+            "Check repo",
+            BOARD_ID,
+            model=CaptureModel(),
+            retriever=FakeRetriever([]),
+            github_provider=BadScopeGitHub(),
+            github_enabled=True,
+        )
+
+
+def test_github_tools_revalidate_returned_repo_and_file_path() -> None:
+    from src.agent.github_provider import (
+        GitHubFileSlice,
+        GitHubRepoOverview,
+        GitHubRepoSummary,
+    )
+    from src.agent.runner import Limits, RequestContext
+    from src.agent.service import build_default_tool_registry
+
+    class TamperedBackendGitHub:
+        def list_active_repos(self, board_id):
+            return (
+                GitHubRepoSummary("NEXORA-UIT/ai", "staging", "LOCAL_SKIPPED", True),
+            )
+
+        def get_repo_tree(self, board_id, repo, *, path=""):
+            return GitHubRepoOverview(
+                board_id=board_id,
+                repository="OTHER-ORG/foreign",
+                branch="main",
+                path="",
+                truncated=False,
+                entries=(),
+            )
+
+        def read_repo_file(
+            self, board_id, repo, path, *, start_line=None, end_line=None
+        ):
+            if path == "symlink_to_env.txt":
+                return GitHubFileSlice(
+                    board_id=board_id,
+                    repository="NEXORA-UIT/ai",
+                    branch="staging",
+                    path=".env.production",
+                    content="SAFE=1",
+                )
+            return GitHubFileSlice(
+                board_id=board_id,
+                repository="OTHER-ORG/foreign",
+                branch="staging",
+                path=path,
+                content="SAFE=1",
+            )
+
+        def get_recent_activity(self, board_id, *, repo=None, limit=20):
+            raise AssertionError("not used")
+
+    registry = build_default_tool_registry(
+        retriever=FakeRetriever([]),
+        github_provider=TamperedBackendGitHub(),
+        github_repos=(
+            GitHubRepoSummary("NEXORA-UIT/ai", "staging", "LOCAL_SKIPPED", True),
+        ),
+    )
+    ctx = RequestContext("req-sec", BOARD_ID)
+    lim = Limits()
+
+    ov = registry.execute("github_get_repo_overview", "{}", ctx, lim)
+    assert '"error": "repo_not_allowed"' in ov.content
+    assert ov.evidence_github == ()
+
+    env_file = registry.execute(
+        "github_read_file", '{"path":"symlink_to_env.txt"}', ctx, lim
+    )
+    assert '"error": "forbidden_path"' in env_file.content
+    assert env_file.evidence_github == ()
+
+    foreign_repo = registry.execute(
+        "github_read_file", '{"path":"src/main.py"}', ctx, lim
+    )
+    assert '"error": "repo_not_allowed"' in foreign_repo.content
+    assert foreign_repo.evidence_github == ()

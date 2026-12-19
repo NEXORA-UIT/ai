@@ -220,3 +220,76 @@ def test_agent_chat_with_board_summary_response(monkeypatch):
     assert data["answer"] == "Board có 10 thẻ đang làm và 2 thẻ quá hạn."
     assert data["citations"] == []
     assert data["referenced_cards"] == []
+    assert data["github_references"] == []
+
+
+def test_agent_chat_forwards_github_enabled_and_maps_github_references(monkeypatch):
+    from src.agent.runner import GitHubReference
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    run_result = RunResult(
+        request_id="req-gh",
+        status="answered",
+        reason_code="answered",
+        answer="Endpoint lives in src/api/agent.py [G1].",
+        github_references=(
+            GitHubReference(
+                label="[G1]",
+                repository="NEXORA-UIT/ai",
+                kind="file",
+                path="src/api/agent.py",
+                url="https://github.com/NEXORA-UIT/ai/blob/staging/src/api/agent.py",
+                title="src/api/agent.py",
+            ),
+        ),
+    )
+
+    with patch("src.api.agent.chat_with_agent", return_value=run_result) as mock_chat:
+        with TestClient(create_app()) as client:
+            res = _post(client, github_enabled=True)
+
+    assert res.status_code == 200
+    assert mock_chat.call_args.kwargs["github_enabled"] is True
+    assert res.json()["github_references"] == [
+        {
+            "label": "[G1]",
+            "repository": "NEXORA-UIT/ai",
+            "kind": "file",
+            "identifier": None,
+            "path": "src/api/agent.py",
+            "url": "https://github.com/NEXORA-UIT/ai/blob/staging/src/api/agent.py",
+            "title": "src/api/agent.py",
+        }
+    ]
+
+
+def test_agent_chat_maps_github_permission_error_to_502(monkeypatch):
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    with patch(
+        "src.api.agent.chat_with_agent",
+        side_effect=PermissionError("internal_key_mismatch"),
+    ):
+        with TestClient(create_app()) as client:
+            res = _post(client, github_enabled=True)
+
+    assert res.status_code == 502
+    assert res.json() == {"detail": "GitHub integration authentication failed"}
+    assert "internal_key_mismatch" not in res.text
+
+
+def test_agent_chat_maps_evidence_scope_error_to_502_not_422(monkeypatch):
+    from src.agent.tools import EvidenceScopeError
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    with patch(
+        "src.api.agent.chat_with_agent",
+        side_effect=EvidenceScopeError("evidence_scope_error"),
+    ):
+        with TestClient(create_app()) as client:
+            res = _post(client, github_enabled=True)
+            schema = client.get("/openapi.json").json()
+
+    assert res.status_code == 502
+    assert res.json() == {"detail": "Upstream evidence scope validation failed"}
+    post_responses = schema["paths"]["/v1/agent/chat"]["post"]["responses"]
+    assert "502" in post_responses

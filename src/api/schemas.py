@@ -187,6 +187,18 @@ class AgentCardReference(BaseModel):
     title: str
 
 
+class AgentGitHubReference(BaseModel):
+    """Verified GitHub source reference returned by the Agent."""
+
+    label: str
+    repository: str
+    kind: str
+    identifier: str | None = None
+    path: str | None = None
+    url: str | None = None
+    title: str | None = None
+
+
 class AgentChatRequest(BaseModel):
     """Board-scoped Agent chat request."""
 
@@ -205,6 +217,13 @@ class AgentChatRequest(BaseModel):
             description="Maximum number of chunks the agent can retrieve",
         ),
     ] = 5
+    github_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Optional override for GitHub read-only tools (None auto-detects active "
+            "repos via Backend internal API)."
+        ),
+    )
 
     @field_validator("question")
     @classmethod
@@ -225,3 +244,4 @@ class AgentChatResponse(BaseModel):
     answer: str | None = None
     citations: list[AgentCitation] = Field(default_factory=list)
     referenced_cards: list[AgentCardReference] = Field(default_factory=list)
+    github_references: list[AgentGitHubReference] = Field(default_factory=list)

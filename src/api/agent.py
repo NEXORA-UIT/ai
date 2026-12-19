@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.agent.service import AgentModelConfigurationError, chat_with_agent
+from src.agent.tools import EvidenceScopeError
 from src.api.config import (
     AGENT_CHAT_ROUTE_PATH,
     API_V1_PREFIX,
@@ -18,6 +19,7 @@ from src.api.schemas import (
     AgentChatRequest,
     AgentChatResponse,
     AgentCitation,
+    AgentGitHubReference,
 )
 from src.api.security import require_service_key
 from src.persistence.board_index import BoardIndexError, board_kb_session
@@ -42,6 +44,7 @@ logger = logging.getLogger("uvicorn.error")
         401: {"description": "Missing or invalid service key"},
         422: {"description": "Invalid question, Board ID, or limits"},
         500: {"description": "Agent execution failed"},
+        502: {"description": "GitHub integration authentication or scope error"},
         503: {"description": "AI database or model configuration is unavailable"},
     },
     dependencies=[Depends(require_service_key)],
@@ -54,6 +57,7 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 question=request.question,
                 board_id=request.board_id,
                 top_k=request.top_k,
+                github_enabled=request.github_enabled,
             )
     except BoardIndexError as exc:
         raise_index_http_error(exc)
@@ -66,6 +70,16 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI model is not configured",
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="GitHub integration authentication failed",
+        ) from exc
+    except EvidenceScopeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream evidence scope validation failed",
         ) from exc
     except ValueError as exc:
         raise HTTPException(
@@ -108,5 +122,17 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 title=ref.title,
             )
             for ref in result.referenced_cards
+        ],
+        github_references=[
+            AgentGitHubReference(
+                label=ref.label,
+                repository=ref.repository,
+                kind=ref.kind,
+                identifier=ref.identifier,
+                path=ref.path,
+                url=ref.url,
+                title=ref.title,
+            )
+            for ref in result.github_references
         ],
     )
