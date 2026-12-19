@@ -88,3 +88,8 @@ class LlmUnavailableError(RuntimeError):
 class LlmBudgetExceeded(TimeoutError):
     def __init__(self) -> None:
         super().__init__("LLM request time budget exhausted")
+
+
+class LlmCancelledError(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("LLM request was cancelled")
