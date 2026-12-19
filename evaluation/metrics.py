@@ -14,9 +14,7 @@ def _validate_inputs(
 ) -> None:
     if len(cases) != len(results):
         raise ValueError("cases and results must have the same number of entries")
-    if k is not None and (
-        isinstance(k, bool) or not isinstance(k, int) or k < 1
-    ):
+    if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
         raise ValueError("k must be a positive integer")
     for result in results:
         if isinstance(result, RetrievalFailure):
@@ -93,4 +91,29 @@ def mean_reciprocal_rank(
                 reciprocal_rank = 1.0 / rank
                 break
         values.append(reciprocal_rank)
+    return _macro_mean(values)
+
+
+def context_precision_at_k(
+    cases: Sequence[GoldenCase], results: Sequence[RetrievalResult], k: int
+) -> float | None:
+    """Macro-average AP@k across answerable cases (failure scores 0.0)."""
+    _validate_inputs(cases, results, k)
+    values: list[float] = []
+    for case, result in zip(cases, results, strict=True):
+        if not case.answerable:
+            continue
+        if isinstance(result, RetrievalFailure):
+            values.append(0.0)
+            continue
+        relevant = set(case.expected_chunk_ids)
+        ranked = _unique_ids(result)[:k]
+        hits = 0
+        ap_sum = 0.0
+        for rank, chunk_id in enumerate(ranked, start=1):
+            if chunk_id in relevant:
+                hits += 1
+                ap_sum += hits / rank
+        denom = min(len(relevant), k)
+        values.append(ap_sum / denom if denom > 0 else 0.0)
     return _macro_mean(values)
