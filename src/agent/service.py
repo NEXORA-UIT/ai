@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from uuid import UUID, uuid4
 
@@ -18,6 +18,30 @@ from src.agent.board_tools import (
     summary_tool_schema,
     validate_search_cards_args,
     validate_summary_args,
+)
+from src.agent.github_provider import (
+    GitHubDataProvider,
+    GitHubRepoSummary,
+    GitHubToolError,
+)
+from src.agent.github_tools import (
+    GITHUB_ACTIVITY_TOOL_NAME,
+    GITHUB_OVERVIEW_TOOL_NAME,
+    GITHUB_READ_FILE_TOOL_NAME,
+    GitHubEvidence,
+    filter_activity_items,
+    format_activity_result,
+    format_file_slice,
+    format_github_tool_error,
+    format_repo_overview,
+    github_activity_tool_schema,
+    github_overview_tool_schema,
+    github_read_file_tool_schema,
+    resolve_allowed_repo,
+    validate_activity_args,
+    validate_overview_args,
+    validate_read_file_args,
+    validate_safe_repo_path,
 )
 from src.agent.retriever import HybridSearchRetriever
 from src.agent.runner import (
@@ -46,6 +70,9 @@ class AgentModelConfigurationError(RuntimeError):
 def build_default_tool_registry(
     retriever: Retriever,
     board_provider: BoardDataProvider | None = None,
+    *,
+    github_provider: GitHubDataProvider | None = None,
+    github_repos: Sequence[GitHubRepoSummary] = (),
 ) -> ToolRegistry:
     registry = ToolRegistry()
 
@@ -109,6 +136,131 @@ def build_default_tool_registry(
             _handle_card_search,
         )
 
+    allowlist = tuple(repo.repository for repo in github_repos if repo.is_active)
+    if github_provider is not None and allowlist:
+
+        def _handle_github_overview(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            parsed = validate_overview_args(args)
+            try:
+                if parsed["repo"] is None and len(allowlist) > 1:
+                    names = ", ".join(allowlist)
+                    return ToolExecutionResult(
+                        content=(
+                            "Multiple repositories are connected to this Board. "
+                            f"Specify repo from: {names}"
+                        )
+                    )
+                repo = resolve_allowed_repo(parsed["repo"], allowlist)
+                safe_path = validate_safe_repo_path(parsed["path"], allow_empty=True)
+                overview = github_provider.get_repo_tree(
+                    ctx.board_id, repo, path=safe_path
+                )
+            except GitHubToolError as exc:
+                return ToolExecutionResult(content=format_github_tool_error(exc))
+            check_board_scope(overview.board_id, ctx.board_id)
+            ev = GitHubEvidence(
+                repository=overview.repository,
+                kind="repo",
+                path=overview.path or None,
+                title=f"{overview.repository} ({overview.branch})",
+            )
+            return ToolExecutionResult(
+                evidence_github=(ev,),
+                github_formatter=lambda labels, ov=overview: format_repo_overview(
+                    ov, labels=labels
+                ),
+            )
+
+        def _handle_github_read_file(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            parsed = validate_read_file_args(args)
+            try:
+                repo = resolve_allowed_repo(parsed["repo"], allowlist)
+                safe_path = validate_safe_repo_path(parsed["path"])
+                file_slice = github_provider.read_repo_file(
+                    ctx.board_id,
+                    repo,
+                    safe_path,
+                    start_line=parsed["start_line"],
+                    end_line=parsed["end_line"],
+                )
+                check_board_scope(file_slice.board_id, ctx.board_id)
+                # Run binary/redaction/truncation checks before registering evidence.
+                format_file_slice(file_slice)
+            except GitHubToolError as exc:
+                return ToolExecutionResult(content=format_github_tool_error(exc))
+            ev = GitHubEvidence(
+                repository=file_slice.repository,
+                kind="file",
+                path=file_slice.path,
+                url=file_slice.url,
+                title=file_slice.path,
+            )
+            return ToolExecutionResult(
+                evidence_github=(ev,),
+                github_formatter=lambda labels, fs=file_slice: format_file_slice(
+                    fs, labels=labels
+                ),
+            )
+
+        def _handle_github_activity(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            parsed = validate_activity_args(args)
+            try:
+                selected_repo = (
+                    resolve_allowed_repo(parsed["repo"], allowlist)
+                    if parsed["repo"] is not None
+                    else None
+                )
+                activity = github_provider.get_recent_activity(
+                    ctx.board_id, repo=selected_repo, limit=parsed["limit"]
+                )
+            except GitHubToolError as exc:
+                return ToolExecutionResult(content=format_github_tool_error(exc))
+            check_board_scope(activity.board_id, ctx.board_id)
+            filtered = filter_activity_items(activity, allowlist)
+            if not filtered:
+                return ToolExecutionResult(
+                    content=format_activity_result(activity, allowlist=allowlist),
+                    is_empty_result=True,
+                )
+            evidence_items = tuple(
+                GitHubEvidence(
+                    repository=item.repository,
+                    kind=item.kind,
+                    identifier=item.identifier,
+                    url=item.url,
+                    title=item.title,
+                )
+                for item in filtered
+            )
+            return ToolExecutionResult(
+                evidence_github=evidence_items,
+                github_formatter=lambda labels, res=activity: format_activity_result(
+                    res, allowlist=allowlist, labels=labels
+                ),
+            )
+
+        registry.register(
+            GITHUB_OVERVIEW_TOOL_NAME,
+            lambda lim: github_overview_tool_schema(),
+            _handle_github_overview,
+        )
+        registry.register(
+            GITHUB_READ_FILE_TOOL_NAME,
+            lambda lim: github_read_file_tool_schema(),
+            _handle_github_read_file,
+        )
+        registry.register(
+            GITHUB_ACTIVITY_TOOL_NAME,
+            lambda lim: github_activity_tool_schema(),
+            _handle_github_activity,
+        )
+
     return registry
 
 
@@ -146,6 +298,40 @@ def _resolve_board_provider() -> BoardDataProvider | None:
     return None
 
 
+def _resolve_github_provider() -> GitHubDataProvider | None:
+    """Resolve optional HTTP GitHub reader only when Backend internal env is set."""
+    backend_url = os.environ.get("BACKEND_INTERNAL_URL")
+    service_key = os.environ.get("INTERNAL_SERVICE_KEY")
+    if (
+        not backend_url
+        or not backend_url.strip()
+        or not service_key
+        or not service_key.strip()
+    ):
+        return None
+    from src.agent.http_github_provider import HttpGitHubDataProvider
+
+    return HttpGitHubDataProvider(base_url=backend_url, service_key=service_key)
+
+
+def _discover_active_github_repos(
+    provider: GitHubDataProvider,
+    board_id: str,
+    *,
+    github_enabled: bool | None,
+) -> tuple[GitHubRepoSummary, ...]:
+    try:
+        repos = provider.list_active_repos(board_id)
+    except GitHubToolError as exc:
+        if github_enabled is True and exc.code == "revoked":
+            raise PermissionError("GitHub integration authentication failed") from None
+        logger.warning(
+            "Disabling GitHub tools after discovery failure (code=%s)", exc.code
+        )
+        return ()
+    return tuple(repo for repo in repos if repo.is_active)
+
+
 @board_kb_operation
 def chat_with_agent(
     question: str,
@@ -157,10 +343,12 @@ def chat_with_agent(
     model: Model | None = None,
     retriever: Retriever | None = None,
     board_provider: BoardDataProvider | None = None,
+    github_provider: GitHubDataProvider | None = None,
+    github_enabled: bool | None = None,
     tool_registry: ToolRegistry | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
-    """Run bounded Agent chat against authorized Board tools."""
+    """Run bounded Agent chat against authorized Board and optional GitHub tools."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError(QUESTION_TEXT_REQUIRED)
 
@@ -172,8 +360,6 @@ def chat_with_agent(
     request_id = str(uuid4())
     context = RequestContext(request_id=request_id, board_id=str(board_uuid))
 
-    effective_limits = limits or Limits(max_chunks=top_k)
-
     active_retriever = retriever or HybridSearchRetriever(candidate_k=candidate_k)
 
     active_board_provider = board_provider
@@ -182,18 +368,66 @@ def chat_with_agent(
         active_board_provider = _resolve_board_provider()
         should_close_provider = active_board_provider is not None
 
+    active_github_provider = github_provider
+    should_close_github = False
+    if (
+        active_github_provider is None
+        and tool_registry is None
+        and github_enabled is not False
+    ):
+        active_github_provider = _resolve_github_provider()
+        should_close_github = active_github_provider is not None
+
     try:
+        active_github_repos: tuple[GitHubRepoSummary, ...] = ()
+        if (
+            active_github_provider is not None
+            and tool_registry is None
+            and github_enabled is not False
+        ):
+            active_github_repos = _discover_active_github_repos(
+                active_github_provider,
+                context.board_id,
+                github_enabled=github_enabled,
+            )
+
+        has_github_tools = bool(active_github_repos)
+        if limits is not None:
+            effective_limits = limits
+        elif has_github_tools:
+            effective_limits = Limits(
+                max_model_calls=8,
+                max_tool_calls=6,
+                max_seconds=60.0,
+                max_chunks=top_k,
+                max_context_chars=24_000,
+            )
+        else:
+            effective_limits = Limits(max_chunks=top_k)
+
         active_registry = tool_registry
-        if active_registry is None and active_board_provider is not None:
+        if active_registry is None and (
+            active_board_provider is not None or has_github_tools
+        ):
             active_registry = build_default_tool_registry(
                 retriever=active_retriever,
                 board_provider=active_board_provider,
+                github_provider=active_github_provider if has_github_tools else None,
+                github_repos=active_github_repos,
             )
 
         active_model = model
         if active_model is None:
             try:
-                active_model = SessionModel(create_llm_session(clock=clock))
+                thinking_level = "low" if has_github_tools else "medium"
+                budget_seconds = 45.0 if has_github_tools else 30.0
+                active_model = SessionModel(
+                    create_llm_session(
+                        clock=clock,
+                        thinking_level=thinking_level,
+                        budget_seconds=budget_seconds,
+                    )
+                )
             except LlmConfigurationError:
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
@@ -211,3 +445,5 @@ def chat_with_agent(
     finally:
         if should_close_provider and hasattr(active_board_provider, "close"):
             active_board_provider.close()
+        if should_close_github and hasattr(active_github_provider, "close"):
+            active_github_provider.close()

@@ -91,3 +91,27 @@ def test_explicit_provider_injection_needs_no_env(monkeypatch, request_data):
         create_llm_session(provider=Provider()).complete(request_data).text
         == "injected"
     )
+
+
+def test_factory_forwards_thinking_level_and_budget_seconds(monkeypatch, request_data):
+    captured = []
+    timeouts = []
+
+    class RecordingProvider:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+
+        async def generate(self, request, *, timeout_seconds):
+            timeouts.append(timeout_seconds)
+            return ModelReply("ok")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-key")
+    monkeypatch.delenv("GEMINI_CHAT_MODEL", raising=False)
+    monkeypatch.setattr(factory, "GeminiLlmProvider", RecordingProvider)
+
+    reply = create_llm_session(thinking_level="low", budget_seconds=45.0).complete(
+        request_data
+    )
+    assert reply.text == "ok"
+    assert captured[0]["thinking_level"] == "low"
+    assert 40.0 < timeouts[0] <= 45.0

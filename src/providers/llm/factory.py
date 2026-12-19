@@ -22,6 +22,8 @@ def create_llm_session(
     *,
     clock: Callable[[], float] = monotonic,
     provider: AsyncLlmProvider | None = None,
+    thinking_level: str = "medium",
+    budget_seconds: float = 30.0,
 ) -> RequestLlmSession:
     if provider is not None:
         factory = ProviderFactory("gemini", lambda: provider)
@@ -40,7 +42,9 @@ def create_llm_session(
             lambda: GeminiLlmProvider(
                 api_key=key,
                 model=model,
-                thinking_level="medium",
+                thinking_level=thinking_level,
             ),
         )
-    return RequestLlmSession(factory, budget=LlmBudget(clock=clock))
+    return RequestLlmSession(
+        factory, budget=LlmBudget(max_seconds=budget_seconds, clock=clock)
+    )
