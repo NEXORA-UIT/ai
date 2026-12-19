@@ -1,0 +1,18 @@
+{
+  "kind": "synthetic_correctness",
+  "dataset_tier": "curated_nexora_srs_25",
+  "version": "nexora-srs-v1",
+  "chunk_snapshot": "corpus.jsonl",
+  "chunk_snapshot_sha256": "0863a414fb56a24f0d69f7fce1bebfa9ebd4a4e2c8aba86ff6105590f371fb9a",
+  "queries": "queries.jsonl",
+  "queries_sha256": "a86a7ac58121d862cc7d33e5df0d6d3997543b711f1e4690cf1cb49bc3f370b1",
+  "embedding": {
+    "model_id": "gemini-embedding-001",
+    "revision": "1024d-normalized"
+  },
+  "chunking": {
+    "version": "curated-srs-v1"
+  },
+  "source_documents": [],
+  "notes": "Curated non-PII Nexora SRS/architecture corpus with 25 Vietnamese questions (20 answerable + 5 negative/unanswerable) for reproducible RAG benchmarking."
+}
