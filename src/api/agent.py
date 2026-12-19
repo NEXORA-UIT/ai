@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import threading
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
-from src.agent.service import AgentModelConfigurationError, chat_with_agent
+from src.agent.runner import Message
+from src.agent.service import (
+    AgentModelConfigurationError,
+    chat_with_agent,
+    stream_chat_with_agent,
+)
 from src.agent.tools import EvidenceScopeError
 from src.api.config import (
     AGENT_CHAT_ROUTE_PATH,
+    AGENT_CHAT_STREAM_ROUTE_PATH,
     API_V1_PREFIX,
     DATABASE_UNAVAILABLE_DETAIL,
 )
@@ -28,6 +38,49 @@ from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
 logger = logging.getLogger("uvicorn.error")
+
+
+def _raise_agent_http_error(exc: Exception) -> None:
+    if isinstance(exc, BoardIndexError):
+        raise_index_http_error(exc)
+    if isinstance(exc, DatabaseConnectionError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=DATABASE_UNAVAILABLE_DETAIL,
+        ) from exc
+    if isinstance(exc, AgentModelConfigurationError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI model is not configured",
+        ) from exc
+    if isinstance(exc, PermissionError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="GitHub integration authentication failed",
+        ) from exc
+    if isinstance(exc, EvidenceScopeError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream evidence scope validation failed",
+        ) from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    logger.exception("Agent chat execution failed")
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Agent execution failed",
+    ) from exc
+
+
+def _to_runner_history(request: AgentChatRequest) -> tuple[Message, ...]:
+    return tuple(Message(item.role, item.content) for item in request.history)
+
+
+def _format_sse(event: str, payload: dict[str, object]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @router.post(
@@ -58,40 +111,12 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 board_id=request.board_id,
                 top_k=request.top_k,
                 github_enabled=request.github_enabled,
+                history=_to_runner_history(request),
+                user_role=request.user_role,
+                domain_category=request.domain_category,
             )
-    except BoardIndexError as exc:
-        raise_index_http_error(exc)
-    except DatabaseConnectionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=DATABASE_UNAVAILABLE_DETAIL,
-        ) from exc
-    except AgentModelConfigurationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI model is not configured",
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="GitHub integration authentication failed",
-        ) from exc
-    except EvidenceScopeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream evidence scope validation failed",
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
     except Exception as exc:
-        logger.exception("Agent chat execution failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Agent execution failed",
-        ) from exc
+        _raise_agent_http_error(exc)
 
     return AgentChatResponse(
         request_id=result.request_id,
@@ -135,4 +160,114 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
             )
             for ref in result.github_references
         ],
+    )
+
+
+@router.post(
+    AGENT_CHAT_STREAM_ROUTE_PATH,
+    summary="Stream AI Agent chat response via Server-Sent Events",
+    description=(
+        "Execute a multi-turn Board-scoped Agent turn and emit SSE events "
+        "(start, tool, delta, done with is_persisted=false, or error). "
+        "Pre-flight errors return HTTP JSON statuses before streaming starts."
+    ),
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        401: {"description": "Missing or invalid service key"},
+        422: {"description": "Invalid question, history, Board ID, or limits"},
+        500: {"description": "Agent execution failed"},
+        502: {"description": "Upstream authentication or evidence scope error"},
+        503: {"description": "AI database or model configuration is unavailable"},
+    },
+    dependencies=[Depends(require_service_key)],
+)
+async def agent_board_chat_stream(
+    request: AgentChatRequest, http_request: Request
+) -> StreamingResponse:
+    loop = asyncio.get_running_loop()
+    event_queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
+    ready_future: asyncio.Future[Exception | None] = loop.create_future()
+    cancel_event = threading.Event()
+    started = False
+    history_messages = _to_runner_history(request)
+
+    def _resolve_ready(exc: Exception | None) -> None:
+        if not ready_future.done():
+            ready_future.set_result(exc)
+
+    def _on_event(name: str, payload: dict[str, object]) -> None:
+        nonlocal started
+        if name == "start" and not started:
+            started = True
+            loop.call_soon_threadsafe(_resolve_ready, None)
+        loop.call_soon_threadsafe(event_queue.put_nowait, (name, payload))
+
+    def _worker() -> None:
+        try:
+            with board_kb_session(request.board_id):
+                stream_chat_with_agent(
+                    question=request.question,
+                    board_id=request.board_id,
+                    top_k=request.top_k,
+                    github_enabled=request.github_enabled,
+                    history=history_messages,
+                    user_role=request.user_role,
+                    domain_category=request.domain_category,
+                    on_event=_on_event,
+                    cancel_event=cancel_event,
+                )
+        except Exception as exc:
+            if not started:
+                loop.call_soon_threadsafe(_resolve_ready, exc)
+            else:
+                logger.exception("Agent stream execution failed")
+                loop.call_soon_threadsafe(
+                    event_queue.put_nowait,
+                    (
+                        "error",
+                        {
+                            "request_id": "",
+                            "status": "model_error",
+                            "reason_code": "model_error",
+                            "detail": "Agent execution failed.",
+                        },
+                    ),
+                )
+        finally:
+            if not started:
+                loop.call_soon_threadsafe(_resolve_ready, None)
+            loop.call_soon_threadsafe(event_queue.put_nowait, None)
+
+    worker_thread = threading.Thread(target=_worker, daemon=True)
+    worker_thread.start()
+
+    startup_error = await ready_future
+    if startup_error is not None:
+        cancel_event.set()
+        _raise_agent_http_error(startup_error)
+
+    async def _event_generator():
+        try:
+            while True:
+                if await http_request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(event_queue.get(), timeout=0.1)
+                except TimeoutError:
+                    continue
+                if item is None:
+                    break
+                event_name, payload = item
+                yield _format_sse(event_name, payload)
+        finally:
+            cancel_event.set()
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
