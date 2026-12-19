@@ -492,7 +492,8 @@ def build_default_tool_registry(
 
             board_lists = summary_cache[0].lists if summary_cache else ()
             members = members_cache[0] if members_cache else ()
-            existing_cards = (*cards_by_id.values(), *proposed_cards)
+            existing_cards = tuple(cards_by_id.values())
+            duplicate_check_cards = (*existing_cards, *proposed_cards)
 
             try:
                 action = build_proposed_action(
@@ -501,6 +502,7 @@ def build_default_tool_registry(
                     board_lists=board_lists,
                     existing_cards=existing_cards,
                     members=members,
+                    duplicate_check_cards=duplicate_check_cards,
                 )
             except ProposalValidationError as exc:
                 return ToolExecutionResult(content=format_proposal_error(exc))

@@ -31,12 +31,12 @@ Executed `chat_with_agent(..., domain_category="MARKETING")` with synthetic Boar
 
 > *Notes observed during smoke runs:* One rapid burst of 6 back-to-back calls hit Google free-tier `HTTP 429` (`0.18s–0.29s`), and one earlier `reassign_card_overload` run stopped with `invalid_citation` before passing cleanly after cooldown. No product code defect occurred; `board_context_tools.py` was also aligned with `proposal_tools.py` so `BoardMembership` fallback applies atomically (both `specialty` and `skills` empty before using `User.headline`/`user_skills`).
 
-## 3. Offline Quality Gates (Executed on `d09493b`)
+## 3. Offline Quality Gates (After Deep Self-Review Fixes)
 
 - `uv lock --check` → Passed (`Resolved 48 packages in 1ms`)
 - `uv run --locked ruff check .` → `All checks passed!`
 - `git diff --check` → exit `0`
-- `uv run --locked pytest -q -m "not integration and not cloud and not real_model and not database"` → **`965 passed, 1 skipped, 49 deselected, 1 warning`** (`54.89s`)
+- `uv run --locked pytest -q -m "not integration and not cloud and not real_model and not database"` → **`967 passed, 1 skipped, 49 deselected, 1 warning`** (`28.73s`)
 
 ## 4. Live Scope Not Run Here
 

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from src.agent.board_context_provider import MemberWorkloadItem
@@ -165,12 +166,12 @@ def _term_matches_profile(
     if not norm_term:
         return True
     haystack_parts = [specialty or "", *skills]
-    haystack, haystack_tokens = normalize_title_tokens(" ".join(haystack_parts))
+    haystack, _ = normalize_title_tokens(" ".join(haystack_parts))
     if not haystack:
         return False
     candidates = _DOMAIN_ALIASES.get(norm_term, (norm_term,))
     for candidate in candidates:
-        if candidate in haystack or candidate in haystack_tokens:
+        if re.search(rf"\b{re.escape(candidate)}\b", haystack):
             return True
     return False
 
@@ -181,6 +182,7 @@ def validate_and_enrich_assignees(
     *,
     required_specialty: str | None = None,
     required_skills: Sequence[str] = (),
+    assigned_deltas: dict[str, int] | None = None,
 ) -> tuple[list[str], str | None]:
     if not requested_ids:
         return [], None
@@ -211,10 +213,13 @@ def validate_and_enrich_assignees(
             if member.max_active_cards is not None and member.max_active_cards > 0
             else DEFAULT_MAX_ACTIVE_CARDS
         )
-        if member.active_cards >= cap:
+        projected = member.active_cards + (
+            assigned_deltas.get(user_id, 0) if assigned_deltas is not None else 0
+        )
+        if projected >= cap:
             warnings.append(
                 f"{member.display_name} is at max active card capacity "
-                f"({member.active_cards}/{cap}); left unassigned."
+                f"({projected}/{cap}); left unassigned."
             )
             continue
 
@@ -230,6 +235,8 @@ def validate_and_enrich_assignees(
                 continue
 
         approved.append(user_id)
+        if assigned_deltas is not None:
+            assigned_deltas[user_id] = assigned_deltas.get(user_id, 0) + 1
 
     return approved, (" ".join(warnings) if warnings else None)
 
@@ -294,7 +301,9 @@ def _clean_str_list(
     return result
 
 
-def _parse_iso_dt(value: object, *, field_name: str) -> tuple[str | None, date | None]:
+def _parse_iso_dt(
+    value: object, *, field_name: str
+) -> tuple[str | None, date | datetime | None]:
     if value is None:
         return None, None
     if not isinstance(value, str) or not value.strip():
@@ -304,7 +313,7 @@ def _parse_iso_dt(value: object, *, field_name: str) -> tuple[str | None, date |
     raw = value.strip()
     try:
         parsed_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return raw, parsed_dt.date()
+        return raw, parsed_dt
     except ValueError:
         try:
             parsed_d = date.fromisoformat(raw)
@@ -313,6 +322,47 @@ def _parse_iso_dt(value: object, *, field_name: str) -> tuple[str | None, date |
             raise ProposalValidationError(
                 "invalid_proposal", f"{field_name} must be a valid ISO-8601 date."
             ) from exc
+
+
+def _validate_date_order(
+    start_val: date | datetime | None, due_val: date | datetime | None
+) -> None:
+    if start_val is None or due_val is None:
+        return
+    if isinstance(start_val, datetime) and isinstance(due_val, datetime):
+        s = (
+            start_val.astimezone(UTC)
+            if start_val.tzinfo is not None
+            else start_val.replace(tzinfo=UTC)
+        )
+        d = (
+            due_val.astimezone(UTC)
+            if due_val.tzinfo is not None
+            else due_val.replace(tzinfo=UTC)
+        )
+        if d < s:
+            raise ProposalValidationError(
+                "invalid_proposal", "dueDate must not be earlier than startDate."
+            )
+        return
+    s_date = start_val.date() if isinstance(start_val, datetime) else start_val
+    d_date = due_val.date() if isinstance(due_val, datetime) else due_val
+    if d_date < s_date:
+        raise ProposalValidationError(
+            "invalid_proposal", "dueDate must not be earlier than startDate."
+        )
+
+
+def _validate_position(value: object, *, field_name: str = "position") -> int | float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ProposalValidationError(
+            "invalid_proposal", f"{field_name} must be a finite number."
+        )
+    return value
 
 
 def _require_list_in_board(
@@ -344,6 +394,7 @@ def _normalize_card_draft(
     *,
     board_lists: Sequence[BoardListSummary],
     members: Sequence[MemberWorkloadItem],
+    assigned_deltas: dict[str, int] | None = None,
 ) -> dict[str, object]:
     title = _clean_text(
         raw.get("title"), field_name="title", max_len=MAX_TITLE_CHARS, required=True
@@ -373,10 +424,7 @@ def _normalize_card_draft(
 
     start_str, start_d = _parse_iso_dt(raw.get("startDate"), field_name="startDate")
     due_str, due_d = _parse_iso_dt(raw.get("dueDate"), field_name="dueDate")
-    if start_d is not None and due_d is not None and due_d < start_d:
-        raise ProposalValidationError(
-            "invalid_proposal", "dueDate must not be earlier than startDate."
-        )
+    _validate_date_order(start_d, due_d)
 
     required_specialty = _clean_text(
         raw.get("requiredSpecialty"), field_name="requiredSpecialty", max_len=120
@@ -394,6 +442,7 @@ def _normalize_card_draft(
         members,
         required_specialty=required_specialty,
         required_skills=required_skills,
+        assigned_deltas=assigned_deltas,
     )
     rationale = _clean_text(
         raw.get("rationale"), field_name="rationale", max_len=MAX_RATIONALE_CHARS
@@ -469,13 +518,17 @@ def build_proposed_action(
     board_lists: Sequence[BoardListSummary],
     existing_cards: Sequence[CardSummary],
     members: Sequence[MemberWorkloadItem],
+    duplicate_check_cards: Sequence[CardSummary] | None = None,
 ) -> ProposedAction:
     action_type, summary, payload = parse_proposal_envelope(arguments)
     client_proposal_id = f"prop-{proposal_index}"
+    dup_pool = (
+        duplicate_check_cards if duplicate_check_cards is not None else existing_cards
+    )
 
     if action_type == "CREATE_CARD":
         draft = _normalize_card_draft(payload, board_lists=board_lists, members=members)
-        dup = find_duplicate_card(str(draft["title"]), existing_cards)
+        dup = find_duplicate_card(str(draft["title"]), dup_pool)
         if dup is not None:
             raise ProposalValidationError(
                 "duplicate_card",
@@ -497,15 +550,36 @@ def build_proposed_action(
             )
         items: list[dict[str, object]] = []
         skipped: list[dict[str, object]] = []
-        seen_batch_cards: list[CardSummary] = list(existing_cards)
+        seen_batch_cards: list[CardSummary] = list(dup_pool)
         used_keys: set[str] = set()
+        assigned_deltas: dict[str, int] = {}
         for raw_item in raw_items:
             if not isinstance(raw_item, dict):
                 raise ProposalValidationError(
                     "invalid_proposal", "Each batch item must be an object."
                 )
+            draft_title = _clean_text(
+                raw_item.get("title"),
+                field_name="title",
+                max_len=MAX_TITLE_CHARS,
+                required=True,
+            )
+            assert draft_title is not None
+            dup = find_duplicate_card(draft_title, seen_batch_cards)
+            if dup is not None:
+                skipped.append(
+                    {
+                        "title": draft_title,
+                        "matchedCardId": dup.id,
+                        "matchedCardTitle": dup.title,
+                    }
+                )
+                continue
             draft = _normalize_card_draft(
-                raw_item, board_lists=board_lists, members=members
+                raw_item,
+                board_lists=board_lists,
+                members=members,
+                assigned_deltas=assigned_deltas,
             )
             title = str(draft["title"])
             dup = find_duplicate_card(title, seen_batch_cards)
@@ -584,11 +658,7 @@ def build_proposed_action(
             entry: dict[str, object] = {"clientKey": key, "title": task_title}
             pos = raw_task.get("position")
             if pos is not None:
-                if isinstance(pos, bool) or not isinstance(pos, (int, float)):
-                    raise ProposalValidationError(
-                        "invalid_proposal", "task position must be a number."
-                    )
-                entry["position"] = pos
+                entry["position"] = _validate_position(pos, field_name="task position")
             tasks.append(entry)
         res_payload: dict[str, object] = {"cardId": card.id, "items": tasks}
         if rationale is not None:
@@ -610,10 +680,7 @@ def build_proposed_action(
             raise ProposalValidationError(
                 "invalid_proposal", "RESCHEDULE_CARD requires startDate or dueDate."
             )
-        if start_d is not None and due_d is not None and due_d < start_d:
-            raise ProposalValidationError(
-                "invalid_proposal", "dueDate must not be earlier than startDate."
-            )
+        _validate_date_order(start_d, due_d)
         res_payload = {"cardId": card.id}
         if start_str is not None:
             res_payload["startDate"] = start_str
@@ -680,11 +747,7 @@ def build_proposed_action(
         res_payload = {"cardId": card.id, "targetListId": target_list_id}
         pos = payload.get("position")
         if pos is not None:
-            if isinstance(pos, bool) or not isinstance(pos, (int, float)):
-                raise ProposalValidationError(
-                    "invalid_proposal", "position must be a number."
-                )
-            res_payload["position"] = pos
+            res_payload["position"] = _validate_position(pos, field_name="position")
         if rationale is not None:
             res_payload["rationale"] = rationale
         return ProposedAction(

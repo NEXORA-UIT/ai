@@ -440,3 +440,113 @@ def test_remaining_five_action_types_and_occ_snapshots() -> None:
             members=MEMBERS,
         )
     assert exc_card.value.code == "card_not_in_board"
+
+
+def test_review_regressions_position_timestamp_word_boundary_and_batch_capacity() -> (
+    None
+):
+    # 1) Whole-word specialty matching: "ba" must NOT match "Backend Engineer".
+    ids, warning = validate_and_enrich_assignees(
+        ["u-full"],
+        (
+            MemberWorkloadItem(
+                user_id="u-full",
+                display_name="Chi",
+                role="MEMBER",
+                specialty="Backend Engineer",
+                skills=("Python",),
+                active_cards=1,
+                overdue_cards=0,
+                max_active_cards=5,
+            ),
+        ),
+        required_specialty="BA",
+    )
+    assert ids == []
+    assert warning is not None and "match" in warning.lower()
+
+    # 2) Same-day inverted timestamps rejected.
+    with pytest.raises(ProposalValidationError) as exc_ts:
+        build_proposed_action(
+            json.dumps(
+                {
+                    "actionType": "RESCHEDULE_CARD",
+                    "summary": "Inverted same-day timestamp",
+                    "payload": {
+                        "cardId": "card-1",
+                        "startDate": "2026-12-20T18:00:00Z",
+                        "dueDate": "2026-12-20T09:00:00Z",
+                    },
+                }
+            ),
+            proposal_index=1,
+            board_lists=BOARD_LISTS,
+            existing_cards=EXISTING_CARDS,
+            members=MEMBERS,
+        )
+    assert exc_ts.value.code == "invalid_proposal"
+
+    # 3) Non-finite position rejected in MOVE_CARD and BREAKDOWN_CARD_TASKS.
+    for bad_pos in (float("nan"), float("inf")):
+        with pytest.raises(ProposalValidationError) as exc_pos:
+            build_proposed_action(
+                json.dumps(
+                    {
+                        "actionType": "MOVE_CARD",
+                        "summary": "Bad position",
+                        "payload": {
+                            "cardId": "card-1",
+                            "targetListId": "list-done",
+                            "position": bad_pos,
+                        },
+                    }
+                ),
+                proposal_index=1,
+                board_lists=BOARD_LISTS,
+                existing_cards=EXISTING_CARDS,
+                members=MEMBERS,
+            )
+        assert exc_pos.value.code == "invalid_proposal"
+
+    # 4) Batch capacity drift: member at 4/5 gets 1st card, 2nd forced unassigned.
+    near_full = (
+        MemberWorkloadItem(
+            user_id="u-an",
+            display_name="An",
+            role="MEMBER",
+            specialty="Marketing",
+            skills=("SEO",),
+            active_cards=4,
+            overdue_cards=0,
+            max_active_cards=5,
+        ),
+    )
+    batch = build_proposed_action(
+        json.dumps(
+            {
+                "actionType": "CREATE_CARDS_BATCH",
+                "summary": "Two marketing tasks",
+                "payload": {
+                    "items": [
+                        {
+                            "title": "Marketing task alpha",
+                            "suggestedAssigneeIds": ["u-an"],
+                            "requiredSpecialty": "Marketing",
+                        },
+                        {
+                            "title": "Marketing task beta",
+                            "suggestedAssigneeIds": ["u-an"],
+                            "requiredSpecialty": "Marketing",
+                        },
+                    ]
+                },
+            }
+        ),
+        proposal_index=1,
+        board_lists=BOARD_LISTS,
+        existing_cards=EXISTING_CARDS,
+        members=near_full,
+    )
+    assert batch.payload_json["items"][0]["suggestedAssigneeIds"] == ["u-an"]
+    assert batch.payload_json["items"][1]["suggestedAssigneeIds"] == []
+    assert "5/5" in (batch.payload_json["items"][1]["assignmentWarning"] or "")

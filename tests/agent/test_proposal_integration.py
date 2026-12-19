@@ -403,3 +403,55 @@ def test_proposal_limit_and_extended_runtime_profile(monkeypatch) -> None:
     )
     assert captured_session["thinking_level"] == "low"
     assert captured_session["budget_seconds"] == 50.0
+
+
+def test_draft_proposal_id_cannot_be_targeted_by_move_card_in_same_turn() -> None:
+    model = ScriptedModel(
+        ModelReply(
+            tool_calls=(
+                ToolCall(
+                    "c1",
+                    PROPOSAL_TOOL_NAME,
+                    json.dumps(
+                        {
+                            "actionType": "CREATE_CARD",
+                            "summary": "Create draft",
+                            "payload": {"title": "Unpersisted draft card"},
+                        }
+                    ),
+                ),
+            )
+        ),
+        ModelReply(
+            tool_calls=(
+                ToolCall(
+                    "c2",
+                    PROPOSAL_TOOL_NAME,
+                    json.dumps(
+                        {
+                            "actionType": "MOVE_CARD",
+                            "summary": "Illegal move on draft",
+                            "payload": {
+                                "cardId": "prop-1",
+                                "targetListId": "list-todo",
+                            },
+                        }
+                    ),
+                ),
+            )
+        ),
+        ModelReply("Only the creation proposal succeeded."),
+    )
+    res = chat_with_agent(
+        "Create then move draft",
+        BOARD_ID,
+        model=model,
+        retriever=EmptyRetriever(),
+        board_provider=FakeBoardProvider(),
+        board_context_provider=FakeContextProvider(),
+        user_role="PM",
+    )
+    assert res.status == "answered"
+    assert len(res.proposed_actions) == 1
+    assert res.proposed_actions[0].action_type == "CREATE_CARD"
+    assert '"error": "card_not_in_board"' in model.tool_outputs[-1]
