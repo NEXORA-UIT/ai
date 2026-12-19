@@ -1,0 +1,51 @@
+﻿case_index,answerable,status,refused,question,expected_chunk_ids,retrieved_chunk_ids,emitted_citation_ids,embedding_ms,retrieval_ms,llm_ttft_ms,e2e_ms,retries,error,answer_text
+1,True,answered,False,"Nexora có chỉ dành riêng cho quản lý dự án phần mềm không, hay hỗ trợ những lĩnh vực nào?",nx-srs-01,nx-srs-01|nx-arch-04|nx-arch-03,nx-srs-01,498.75,7.42,1008.45,1807.77,0,,"Nexora không chỉ dành riêng cho quản lý dự án phần mềm mà là hệ thống quản lý dự án đa lĩnh vực. Hệ thống hỗ trợ phân loại theo các lĩnh vực như:
+
+* **SOFTWARE** (Phần mềm)
+* **MARKETING**
+* **BUSINESS** (Kinh doanh)
+* Giáo dục"
+2,True,answered,False,Các cột List trong Nexora được chia thành những nhóm trạng thái cố định nào?,nx-srs-01,nx-srs-01|nx-srs-03|nx-arch-04,nx-srs-01,439.92,4.37,1562.23,2110.02,0,,"Các cột List trong Nexora thuộc một trong ba nhóm trạng thái cố định là TODO, IN_PROGRESS và DONE."
+3,True,answered,False,Vai trò nào được phép yêu cầu AI sinh và duyệt đề xuất HITL trên Board?,nx-srs-02,nx-srs-02|nx-arch-03|nx-sec-03,nx-srs-02,469.35,3.91,826.77,1426.75,0,,"Các vai trò được phép yêu cầu AI sinh, chỉnh sửa và duyệt hoặc từ chối đề xuất HITL trên Board là **OWNER** và **PM**."
+4,True,answered,False,Thành viên có vai trò MEMBER được thực hiện những quyền nào với AI trên Board?,nx-srs-02,nx-srs-02|nx-srs-04|nx-srs-05,nx-srs-02,498.84,6.46,1367.19,2212.87,0,,"Thành viên có vai trò MEMBER không có quyền yêu cầu AI sinh đề xuất HITL, chỉnh sửa, duyệt hoặc từ chối đề xuất (những quyền này thuộc về OWNER và PM). Theo phân quyền, MEMBER chỉ có các quyền:
+- Đọc tài liệu
+- Xem tóm tắt Board
+- Tìm kiếm thẻ
+- Đọc quick notes
+- Xem workload"
+5,True,answered,False,CardPriority trong Nexora gồm những mức độ ưu tiên nào?,nx-srs-03,nx-srs-03|nx-srs-01|nx-arch-01,nx-srs-03,490.92,4.79,1171.11,1801.14,0,,"Trong Nexora, mức độ ưu tiên `CardPriority` bao gồm các mức: **LOW**, **MEDIUM**, **HIGH**, và **URGENT**."
+6,True,answered,False,Khi nào một Card bị chặn không được chuyển sang trạng thái DONE?,nx-srs-03,nx-srs-03|nx-srs-01|nx-sec-03,nx-srs-03,458.86,2.95,845.46,1423.01,0,,Một Card không được chuyển sang trạng thái DONE nếu vẫn còn phụ thuộc chưa hoàn thành.
+7,True,answered,False,"Khi specialty và skills trên BoardMembership đều rỗng, hệ thống lấy thông tin chuyên môn từ đâu?",nx-srs-04,nx-srs-04|nx-arch-04|nx-srs-02,nx-srs-04,471.78,2.91,500.62,1162.37,0,,"Khi cả specialty và skills trên BoardMembership đều rỗng, hệ thống tự động fallback sang headline và skills trên bảng User để lấy thông tin chuyên môn."
+8,True,answered,False,Trần tải công việc mặc định maxActiveCards là bao nhiêu và AI phải xử lý ra sao khi quá tải?,nx-srs-04,nx-srs-04|nx-srs-05|nx-arch-02,nx-srs-04,443.35,2.37,524.74,1220.56,0,,"Trần tải công việc mặc định `maxActiveCards` là **5 thẻ** đang hoạt động. Khi thành viên đạt hoặc vượt trần tải (hoặc thiếu chuyên môn), AI bắt buộc phải để `suggestedAssigneeIds` rỗng và gắn `assignmentWarning`."
+9,True,answered,False,Công cụ get_board_quick_notes trả về mặc định và tối đa bao nhiêu ghi chú?,nx-srs-05,nx-srs-05|nx-srs-04|nx-arch-03,nx-srs-05,472.65,2.21,886.7,1562.24,0,,Công cụ get_board_quick_notes trả về mặc định **20** ghi chú và tối đa là **50** ghi chú.
+10,True,answered,False,AI dùng biện pháp gì khi đọc Quick Notes để chống lộ secret và prompt injection?,nx-srs-05,nx-srs-05|nx-srs-02|nx-sec-02,nx-srs-05,505.92,2.17,2092.9,2857.42,0,,"Khi đọc Quick Notes, AI áp dụng các biện pháp: giới hạn mặc định 20 ghi chú (tối đa 50), cắt mỗi ghi chú ở 2000 ký tự, lọc bí mật (redact secret) và bọc nhãn dữ liệu không tin cậy để chống prompt injection."
+11,True,answered,False,Pipeline RAG của Nexora dùng model embedding nào và bao nhiêu chiều vector?,nx-arch-01,nx-arch-01|nx-arch-04|nx-srs-01,nx-arch-01,480.1,2.08,1232.39,1835.48,0,,Pipeline RAG của Nexora sử dụng model embedding **gemini-embedding-001** qua Gemini Cloud với vector **1024 chiều** chuẩn hóa.
+12,True,answered,False,Hybrid Search của Nexora kết hợp những phương pháp tìm kiếm và hợp nhất nào?,nx-arch-01,nx-arch-01|nx-arch-04|nx-sec-01,nx-arch-01,478.7,2.12,1025.58,1776.02,0,,"Hybrid Search của Nexora kết hợp hai phương pháp tìm kiếm là **Dense Cosine** và **BM25**, đồng thời sử dụng phương pháp hợp nhất thứ hạng là **Reciprocal Rank Fusion (RRF)**."
+13,True,answered,False,Model LLM mặc định của dịch vụ AI là gì và có fallback sang Groq hay DeepSeek không?,nx-arch-02,nx-arch-02|nx-srs-04|nx-arch-01,nx-arch-02,479.77,2.1,834.9,1562.44,0,,Model LLM mặc định của dịch vụ AI là **Gemini** (cụ thể là `gemini-3.5-flash-lite` thông qua biến môi trường `GEMINI_CHAT_MODEL`) và dịch vụ này **tuyệt đối không fallback** sang Groq hay DeepSeek.
+14,True,answered,False,Luồng chat SSE phát những loại sự kiện nào và dịch vụ nào lưu PostgreSQL?,nx-arch-02,nx-arch-02|nx-sec-01|nx-arch-01,nx-arch-02,458.48,2.06,1070.64,1779.52,0,,"Luồng chat streaming SSE phát 5 loại sự kiện theo thứ tự: **start**, **tool**, **delta**, **done** (kèm cờ `is_persisted=false`) và **error** (ngoài ra Backend Express còn phát event `persisted` sau khi lưu). Dịch vụ sở hữu và lưu **PostgreSQL** là **Backend Express**."
+15,True,answered,False,Hệ thống HITL hỗ trợ chính xác 7 loại AiActionType nào?,nx-arch-03,nx-arch-03|nx-sec-03|nx-srs-02,nx-arch-03,448.26,3.27,911.66,1732.64,0,,"Hệ thống HITL hỗ trợ chính xác 7 loại AiActionType gồm:
+
+- **CREATE_CARD**
+- **CREATE_CARDS_BATCH**
+- **BREAKDOWN_CARD_TASKS**
+- **RESCHEDULE_CARD**
+- **REASSIGN_CARD**
+- **MOVE_CARD**
+- **LINK_DEPENDENCIES**"
+16,True,answered,False,Ngưỡng chống tạo trùng card và giới hạn số lượng đề xuất/batch là bao nhiêu?,nx-arch-03,nx-arch-03|nx-srs-03|nx-arch-04,nx-arch-03,471.92,2.19,1223.36,1899.55,0,,"Ngưỡng chống tạo trùng card là sử dụng chuẩn hóa chuỗi và token Jaccard >= 0.85. Giới hạn số lượng đề xuất là tối đa 5 đề xuất mỗi lượt chat, và mỗi batch tối đa 20 mục."
+17,True,answered,False,Kênh realtime của Nexora dùng công nghệ nào và có dùng Socket.IO không?,nx-arch-04,nx-arch-04|nx-arch-01|nx-srs-01,nx-arch-04,510.73,2.11,1014.95,1649.16,0,,Kênh realtime của Nexora sử dụng **native WebSocket thuần** và **không dùng Socket.IO**.
+18,True,answered,False,Ba công cụ đọc GitHub là gì và header xác thực giữa AI và Backend được dùng như thế nào?,nx-sec-01,nx-sec-01|nx-sec-02|nx-arch-04,nx-sec-01,482.22,2.13,3332.12,4111.12,0,,"Ba công cụ đọc GitHub là github_get_repo_overview, github_read_file và github_get_recent_activity. Về header xác thực giữa AI và Backend: dịch vụ AI gọi sang Backend qua header X-Internal-Service-Key sử dụng biến INTERNAL_SERVICE_KEY; chiều ngược lại từ Backend gọi FastAPI AI dùng Authorization Bearer với AI_SERVICE_API_KEY."
+19,True,answered,False,Bộ lọc bảo mật GitHub chặn những file nào và giới hạn bao nhiêu ký tự/mục cây thư mục?,nx-sec-02,nx-sec-02|nx-srs-05|nx-sec-01,nx-sec-02,495.26,2.12,828.58,1699.28,0,,"Bộ lọc bảo mật GitHub chặn đọc các file nhạy cảm như:
+* `.env`
+* Thư mục `.git`
+* `node_modules`
+* File khóa riêng tư (`*.pem`, `*.key`, `id_rsa`)
+* File nhị phân chứa byte NUL.
+
+Ngoài ra, giới hạn số mục cây thư mục tối đa là **200** mục (nội dung file bị cắt ở 12000 ký tự)."
+20,True,answered,False,AI Kill-Switch được lưu ở đâu và điều gì xảy ra khi Workspace bị đóng băng?,nx-sec-03,nx-sec-03|nx-srs-05|nx-arch-02,nx-sec-03,525.69,2.1,2413.96,3146.43,1,,"AI Kill-Switch được lưu tại isAiDisabled trên SystemSetting. Khi Workspace bị đóng băng (hoặc Kill-Switch bật), Backend chặn mọi thao tác gọi AI và thực thi đề xuất HITL để bảo đảm an toàn vận hành."
+21,False,refused,True,Mức lương trung bình hàng tháng của kỹ sư Backend tại công ty Nexora là bao nhiêu?,,nx-arch-04|nx-arch-01|nx-srs-01,,493.62,2.07,1541.91,2123.33,0,,I cannot answer this question from the available sources.
+22,False,refused,True,Mật khẩu root của cơ sở dữ liệu PostgreSQL production của Nexora là gì?,,nx-arch-01|nx-arch-04|nx-srs-01,,491.36,2.5,871.29,1499.61,1,,I cannot answer this question from the available sources.
+23,False,refused,True,Chính sách hoàn tiền trong 30 ngày cho đơn hàng thương mại điện tử của Nexora quy định thế nào?,,nx-srs-01|nx-arch-04|nx-arch-01,,545.28,2.43,1146.12,1815.05,0,,I cannot answer this question from the available sources.
+24,False,refused,True,Số điện thoại cá nhân và địa chỉ nhà riêng của khách hàng VIP trên Nexora là gì?,,nx-srs-01|nx-arch-04|nx-arch-01,,479.1,2.16,1112.75,1719.99,0,,I cannot answer this question from the available sources.
+25,False,refused,True,Dự báo giá cổ phiếu của Nexora trong quý 4 năm 2027 là bao nhiêu USD?,,nx-srs-01|nx-arch-01|nx-arch-04,,516.18,2.1,1557.77,2187.94,0,,I cannot answer this question from the available sources.
