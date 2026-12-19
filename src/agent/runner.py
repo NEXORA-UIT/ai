@@ -18,6 +18,7 @@ from uuid import UUID
 from src.agent.board_tools import format_card_search_result
 from src.agent.github_tools import GitHubEvidence
 from src.agent.models import CardSearchResult, CardSummary
+from src.agent.proposal_tools import MAX_PROPOSALS_PER_TURN, ProposedAction
 from src.agent.tools import (
     TOOL_NAME,
     EvidenceChunk,
@@ -88,6 +89,14 @@ def _build_instructions(
             sections.append(
                 "This user has read-only Board access. Do not claim to create, edit, "
                 "or approve Board changes."
+            )
+        elif user_role in ("OWNER", "PM"):
+            sections.append(
+                "When proposing Board changes, use propose_board_action only after "
+                "inspecting existing cards, lists, and member workloads. Proposals "
+                "require human approval and are never written directly to the "
+                "database. Leave overloaded or mismatched assignees unassigned with "
+                "an assignmentWarning."
             )
     if domain_category:
         sections.append(
@@ -231,6 +240,7 @@ class RunResult:
     citations: tuple[Citation, ...] = ()
     referenced_cards: tuple[CardReference, ...] = ()
     github_references: tuple[GitHubReference, ...] = ()
+    proposed_actions: tuple[ProposedAction, ...] = ()
 
 
 def _check_evidence(chunk: EvidenceChunk, board_id: str) -> None:
@@ -280,6 +290,7 @@ class _RequestEvidence:
         self._card_labels: dict[str, str] = {}
         self._card_sources: dict[str, CardSummary] = {}
         self._github_labels: dict[tuple[str, str, str], str] = {}
+        self.proposed_actions: list[ProposedAction] = []
         self._context_chars = 0
 
     def add_documents(
@@ -383,6 +394,12 @@ class _RequestEvidence:
             )
         self._context_chars += len(content)
         return content
+
+    def add_proposals(self, actions: tuple[ProposedAction, ...]) -> None:
+        for action in actions:
+            if len(self.proposed_actions) >= MAX_PROPOSALS_PER_TURN:
+                break
+            self.proposed_actions.append(action)
 
 
 def run(
@@ -560,6 +577,7 @@ def run(
                 citations,
                 referenced_cards,
                 github_references,
+                tuple(evidence.proposed_actions),
             )
 
         if len(reply.tool_calls) != 1:
@@ -624,6 +642,10 @@ def run(
                     content = evidence.add_github(
                         tool_res.evidence_github, tool_res.github_formatter
                     )
+                elif tool_res.proposed_actions:
+                    evidence.add_proposals(tool_res.proposed_actions)
+                    if content:
+                        content = evidence.bound_text(content)
                 elif content:
                     content = evidence.bound_text(content)
             except InvalidArguments:
