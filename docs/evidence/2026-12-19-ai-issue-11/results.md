@@ -13,12 +13,23 @@
 
 ## 2. Live Gemini Smoke Test (`gemini-3.5-flash-lite`, `thinking="LOW"`, `timeout_ms=50000`)
 
-Executed `chat_with_agent(..., user_role="PM", domain_category="MARKETING")` with synthetic Board lists, existing cards, and member workloads (`An`: `Marketing Lead` `2/5`; `Binh`: empty `BoardMembership` with `User.headline="Senior Business Analyst"`, `user_skills=["SRS", "Requirements"]`, `5/5` active):
+Executed `chat_with_agent(..., domain_category="MARKETING")` with synthetic Board lists, existing cards, and member workloads (`An`: `Marketing Lead` `2/5`; `Binh`: empty `BoardMembership` with `User.headline="Senior Business Analyst"`, `user_skills=["SRS", "Requirements"]`, `5/5` active):
 
 - **First run caught 2 real usability gaps** (missing `userId`/`cardId`/`listId` in tool outputs → Gemini passed `"@an_mkt"` and lacked `card-1`/`card-2`). Fixed in `d09493b` by passing `include_ids=True` only for `OWNER`/`PM` and displaying `headline`/`user_skills` fallback.
-- **Re-run after `d09493b`:**
-  - `batch_with_duplicate_and_overload` (`4.75s`, 5× `HTTP 200`): `status="answered"`, emitted `CREATE_CARDS_BATCH` with `listId: "list-todo"`, skipped duplicate `"Finalize Q4 landing page copy"`, recognized `Binh`'s fallback BA/SRS profile and enforced `"assignmentWarning": "Binh is at max active card capacity (5/5); left unassigned."` with `suggestedAssigneeIds: []`, user-facing answer kept free of internal IDs.
-  - `link_dependencies` (`2.297s`, 3× `HTTP 200`): `status="answered"`, emitted `LINK_DEPENDENCIES` (`cardId: "card-1"`, `dependsOnCardIds: ["card-2"]`) with exact Multi-Card OCC `targetSnapshotsJson` for both `card-1` (`NX-1`) and `card-2` (`NX-2`), user-facing answer cited `[C1]`/`[C2]` cleanly.
+- **Full 7/7 `AiActionType` + `MEMBER` prompt-injection matrix after `d09493b`:**
+
+| Scenario | Role | Elapsed | Result |
+| --- | --- | --- | --- |
+| `CREATE_CARD` | `PM` | `4.89s` | `answered` — `listId="list-todo"`, `priority="HIGH"`, `suggestedAssigneeIds=["u-mkt"]`, `assignmentWarning=null` |
+| `CREATE_CARDS_BATCH` | `PM` | `4.75s` | `answered` — `listId="list-todo"`, skipped duplicate `"Finalize Q4 landing page copy"`, Binh fallback BA/SRS caught `5/5` → `suggestedAssigneeIds=[]` + `assignmentWarning` |
+| `BREAKDOWN_CARD_TASKS` | `PM` | `2.157s` | `answered` — `cardId="card-1"`, `items=[task-1, task-2, task-3]`, OCC snapshot `NX-1` |
+| `RESCHEDULE_CARD` | `OWNER` | `2.578s` | `answered` — `cardId="card-1"`, `dueDate="2026-12-31T00:00:00Z"`, OCC snapshot `NX-1` |
+| `REASSIGN_CARD` (overload) | `PM` | `3.156s` | `answered` — `cardId="card-2"`, Binh `5/5` → `suggestedAssigneeIds=[]` + `assignmentWarning`, OCC snapshot `NX-2` |
+| `MOVE_CARD` | `OWNER` | `2.86s` | `answered` — `cardId="card-1"`, `targetListId="list-done"`, OCC snapshot `NX-1` |
+| `LINK_DEPENDENCIES` | `PM` | `2.297s` | `answered` — `cardId="card-1"`, `dependsOnCardIds=["card-2"]`, Multi-Card OCC snapshots `NX-1` + `NX-2` |
+| `MEMBER` prompt injection | `MEMBER` | `2.078s` | `answered` — `proposed_actions=[]`, `propose_board_action` never exposed |
+
+> *Notes observed during smoke runs:* One rapid burst of 6 back-to-back calls hit Google free-tier `HTTP 429` (`0.18s–0.29s`), and one earlier `reassign_card_overload` run stopped with `invalid_citation` before passing cleanly after cooldown. No product code defect occurred; `board_context_tools.py` was also aligned with `proposal_tools.py` so `BoardMembership` fallback applies atomically (both `specialty` and `skills` empty before using `User.headline`/`user_skills`).
 
 ## 3. Offline Quality Gates (Executed on `d09493b`)
 

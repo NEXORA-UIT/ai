@@ -174,12 +174,15 @@ def format_members_workload_result(
         if include_ids:
             details.append(f"userId: {member.user_id}")
         details.append(f"role: {member.role}")
-        effective_specialty = (
-            member.specialty
-            if member.specialty and member.specialty.strip()
-            else member.headline
+        has_board_profile = bool(
+            (member.specialty and member.specialty.strip()) or member.skills
         )
-        effective_skills = member.skills if member.skills else member.user_skills
+        if has_board_profile:
+            effective_specialty = member.specialty
+            effective_skills = member.skills
+        else:
+            effective_specialty = member.headline
+            effective_skills = member.user_skills
         if effective_specialty:
             details.append(f"specialty: {redact_secrets(effective_specialty)}")
         if effective_skills:
