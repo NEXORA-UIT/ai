@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -199,6 +200,28 @@ class AgentGitHubReference(BaseModel):
     title: str | None = None
 
 
+MAX_HISTORY_MESSAGES = 20
+MAX_HISTORY_MESSAGE_CHARS = 4_000
+MAX_HISTORY_TOTAL_CHARS = 16_000
+MAX_DOMAIN_CATEGORY_CHARS = 100
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class AgentHistoryMessage(BaseModel):
+    """One validated prior conversation message supplied by Backend."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=MAX_HISTORY_MESSAGE_CHARS)
+
+    @field_validator("content")
+    @classmethod
+    def content_must_contain_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("history message content must not be blank")
+        return cleaned
+
+
 class AgentChatRequest(BaseModel):
     """Board-scoped Agent chat request."""
 
@@ -224,6 +247,20 @@ class AgentChatRequest(BaseModel):
             "repos via Backend internal API)."
         ),
     )
+    history: list[AgentHistoryMessage] = Field(
+        default_factory=list,
+        max_length=MAX_HISTORY_MESSAGES,
+        description="Ordered prior user/assistant messages for multi-turn context.",
+    )
+    user_role: Literal["OWNER", "PM", "MEMBER"] | None = Field(
+        default=None,
+        description="Authenticated Board role supplied by Backend for policy guidance.",
+    )
+    domain_category: str | None = Field(
+        default=None,
+        max_length=MAX_DOMAIN_CATEGORY_CHARS,
+        description="Optional Board domain category (e.g. SOFTWARE, MARKETING).",
+    )
 
     @field_validator("question")
     @classmethod
@@ -231,6 +268,25 @@ class AgentChatRequest(BaseModel):
         if not value.strip():
             raise ValueError(QUESTION_TEXT_REQUIRED)
         return value.strip()
+
+    @field_validator("domain_category")
+    @classmethod
+    def validate_domain_category(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _CONTROL_CHARS_RE.search(value):
+            raise ValueError("domain_category must not contain control characters")
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @model_validator(mode="after")
+    def history_total_chars_within_limit(self) -> AgentChatRequest:
+        total = sum(len(message.content) for message in self.history)
+        if total > MAX_HISTORY_TOTAL_CHARS:
+            raise ValueError(
+                f"history total content exceeds {MAX_HISTORY_TOTAL_CHARS} characters"
+            )
+        return self
 
 
 class AgentChatResponse(BaseModel):
