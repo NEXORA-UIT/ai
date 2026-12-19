@@ -30,6 +30,7 @@ from src.api.schemas import (
     AgentChatResponse,
     AgentCitation,
     AgentGitHubReference,
+    AgentProposedAction,
 )
 from src.api.security import require_service_key
 from src.persistence.board_index import BoardIndexError, board_kb_session
@@ -159,6 +160,10 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 title=ref.title,
             )
             for ref in result.github_references
+        ],
+        proposed_actions=[
+            AgentProposedAction(**action.to_dict())
+            for action in result.proposed_actions
         ],
     )
 
