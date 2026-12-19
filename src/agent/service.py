@@ -88,7 +88,9 @@ from src.agent.tools import (
     tool_schema,
     validate_query,
 )
+from src.observability.langfuse_trace import TraceRecord, emit_trace_safely
 from src.persistence.board_index import board_kb_operation
+from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
 from src.providers.llm.adapters import SessionModel
 from src.providers.llm.contracts import LlmConfigurationError
 from src.providers.llm.factory import create_llm_session
@@ -839,9 +841,9 @@ def chat_with_agent(
             )
 
         active_model = model
+        thinking_level = "low" if has_extended_profile else "medium"
         if active_model is None:
             try:
-                thinking_level = "low" if has_extended_profile else "medium"
                 budget_seconds = (
                     50.0
                     if has_proposal_tools
@@ -858,6 +860,16 @@ def chat_with_agent(
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
                 ) from None
+
+        turn_started = time.perf_counter()
+        first_delta_ms: float | None = None
+
+        def _wrapped_on_event(name: str, payload: dict[str, object]) -> None:
+            nonlocal first_delta_ms
+            if name == "delta" and first_delta_ms is None:
+                first_delta_ms = (time.perf_counter() - turn_started) * 1000
+            if on_event is not None:
+                on_event(name, payload)
 
         if on_event is not None:
             on_event(
@@ -876,8 +888,33 @@ def chat_with_agent(
             history=history,
             user_role=user_role,
             domain_category=domain_category,
-            on_event=on_event,
+            on_event=_wrapped_on_event if on_event is not None else None,
             cancel_event=cancel_event,
+        )
+        e2e_ms = (time.perf_counter() - turn_started) * 1000
+        emit_trace_safely(
+            TraceRecord(
+                request_id=result.request_id,
+                board_id=context.board_id,
+                route_kind="agent_stream" if on_event is not None else "agent",
+                model=(
+                    os.environ.get(
+                        "GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL
+                    ).strip()
+                    or DEFAULT_GEMINI_CHAT_MODEL
+                ),
+                thinking_level=thinking_level,
+                status=result.status,
+                citation_count=(
+                    len(result.citations)
+                    + len(result.referenced_cards)
+                    + len(result.github_references)
+                ),
+                llm_ttft_ms=first_delta_ms,
+                e2e_ms=e2e_ms,
+                question_preview=question.strip(),
+                answer_preview=result.answer,
+            )
         )
         if on_event is not None:
             if result.status in _STREAM_ERROR_STATUSES:
