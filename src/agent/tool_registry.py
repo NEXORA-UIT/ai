@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from src.agent.github_tools import GitHubEvidence
 from src.agent.models import CardSearchResult, CardSummary
 from src.agent.tools import EvidenceChunk, InvalidArguments
 
@@ -15,6 +16,8 @@ class ToolExecutionResult:
     evidence_cards: tuple[CardSummary, ...] = ()
     is_empty_result: bool = False
     card_search_result: CardSearchResult | None = None
+    evidence_github: tuple[GitHubEvidence, ...] = ()
+    github_formatter: Callable[[Sequence[str]], str] | None = None
 
 
 ToolSchemaFn = Callable[[Any], dict[str, object]]
