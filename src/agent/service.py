@@ -4,11 +4,27 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+from src.agent.board_context_provider import (
+    BoardContextProvider,
+    BoardContextToolError,
+)
+from src.agent.board_context_tools import (
+    MEMBERS_WORKLOAD_TOOL_NAME,
+    QUICK_NOTES_TOOL_NAME,
+    format_context_tool_error,
+    format_members_workload_result,
+    format_quick_notes_result,
+    members_workload_tool_schema,
+    quick_notes_tool_schema,
+    validate_members_workload_args,
+    validate_quick_notes_args,
+)
 from src.agent.board_provider import BoardDataProvider
 from src.agent.board_tools import (
     SEARCH_CARDS_TOOL_NAME,
@@ -46,6 +62,7 @@ from src.agent.github_tools import (
 from src.agent.retriever import HybridSearchRetriever
 from src.agent.runner import (
     Limits,
+    Message,
     Model,
     RequestContext,
     Retriever,
@@ -77,6 +94,7 @@ def build_default_tool_registry(
     retriever: Retriever,
     board_provider: BoardDataProvider | None = None,
     *,
+    board_context_provider: BoardContextProvider | None = None,
     github_provider: GitHubDataProvider | None = None,
     github_repos: Sequence[GitHubRepoSummary] = (),
 ) -> ToolRegistry:
@@ -140,6 +158,53 @@ def build_default_tool_registry(
             SEARCH_CARDS_TOOL_NAME,
             lambda lim: search_cards_tool_schema(lim.max_query_chars),
             _handle_card_search,
+        )
+
+    if board_context_provider is not None:
+
+        def _handle_quick_notes(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            parsed = validate_quick_notes_args(
+                args, max_query_chars=lim.max_query_chars
+            )
+            try:
+                notes = board_context_provider.get_quick_notes(
+                    ctx.board_id,
+                    query=parsed["query"],
+                    limit=parsed["limit"],
+                )
+            except BoardContextToolError as exc:
+                return ToolExecutionResult(content=format_context_tool_error(exc))
+            check_board_scope(notes.board_id, ctx.board_id)
+            return ToolExecutionResult(
+                content=format_quick_notes_result(notes),
+                is_empty_result=len(notes.items) == 0,
+            )
+
+        def _handle_members_workload(
+            ctx: RequestContext, args: str, lim: Limits
+        ) -> ToolExecutionResult:
+            validate_members_workload_args(args)
+            try:
+                workload = board_context_provider.get_members_workload(ctx.board_id)
+            except BoardContextToolError as exc:
+                return ToolExecutionResult(content=format_context_tool_error(exc))
+            check_board_scope(workload.board_id, ctx.board_id)
+            return ToolExecutionResult(
+                content=format_members_workload_result(workload),
+                is_empty_result=len(workload.members) == 0,
+            )
+
+        registry.register(
+            QUICK_NOTES_TOOL_NAME,
+            lambda lim: quick_notes_tool_schema(lim.max_query_chars),
+            _handle_quick_notes,
+        )
+        registry.register(
+            MEMBERS_WORKLOAD_TOOL_NAME,
+            lambda lim: members_workload_tool_schema(),
+            _handle_members_workload,
         )
 
     allowlist = tuple(repo.repository for repo in github_repos if repo.is_active)
@@ -314,6 +379,22 @@ def _resolve_board_provider() -> BoardDataProvider | None:
     return None
 
 
+def _resolve_board_context_provider() -> BoardContextProvider | None:
+    """Resolve optional HTTP Board context reader when Backend internal env is set."""
+    backend_url = os.environ.get("BACKEND_INTERNAL_URL")
+    service_key = os.environ.get("INTERNAL_SERVICE_KEY")
+    if (
+        not backend_url
+        or not backend_url.strip()
+        or not service_key
+        or not service_key.strip()
+    ):
+        return None
+    from src.agent.http_board_context_provider import HttpBoardContextProvider
+
+    return HttpBoardContextProvider(base_url=backend_url, service_key=service_key)
+
+
 def _resolve_github_provider() -> GitHubDataProvider | None:
     """Resolve optional HTTP GitHub reader only when Backend internal env is set."""
     backend_url = os.environ.get("BACKEND_INTERNAL_URL")
@@ -355,6 +436,90 @@ def _discover_active_github_repos(
     return tuple(repo for repo in repos if repo.is_active)
 
 
+_STREAM_ERROR_STATUSES = frozenset(
+    {
+        "invalid_citation",
+        "model_error",
+        "model_timeout",
+        "model_incomplete",
+        "evidence_scope_error",
+        "cancelled",
+        "protocol_error",
+        "retrieval_error",
+        "retrieval_timeout",
+        "budget_exhausted",
+        "invalid_arguments",
+        "invalid_tool",
+        "tool_required",
+    }
+)
+
+
+def _safe_error_detail(status: str) -> str:
+    if status in {"model_error", "model_timeout", "model_incomplete"}:
+        return "AI is temporarily unavailable. Please try again."
+    if status == "invalid_citation":
+        return "Assistant answer failed citation verification."
+    if status == "evidence_scope_error":
+        return "Upstream evidence scope validation failed."
+    if status == "cancelled":
+        return "Request was cancelled."
+    if status == "budget_exhausted":
+        return "Assistant request exceeded its execution budget."
+    return "Agent execution failed."
+
+
+def serialize_run_result_payload(
+    result: RunResult,
+    *,
+    board_id: str,
+    question: str,
+    is_persisted: bool | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "request_id": result.request_id,
+        "board_id": board_id,
+        "question": question,
+        "status": result.status,
+        "reason_code": result.reason_code,
+        "answer": (
+            "AI is temporarily unavailable. Please try again."
+            if result.status in {"model_error", "model_timeout", "model_incomplete"}
+            else result.answer
+        ),
+        "citations": [
+            {
+                "label": c.label,
+                "document_id": c.document_id,
+                "chunk_id": c.chunk_id,
+                "page_number": c.page_number,
+                "file_name": c.file_name,
+                "snippet": c.snippet,
+            }
+            for c in result.citations
+        ],
+        "referenced_cards": [
+            {"label": r.label, "card_id": r.card_id, "title": r.title}
+            for r in result.referenced_cards
+        ],
+        "github_references": [
+            {
+                "label": r.label,
+                "repository": r.repository,
+                "kind": r.kind,
+                "identifier": r.identifier,
+                "path": r.path,
+                "url": r.url,
+                "title": r.title,
+            }
+            for r in result.github_references
+        ],
+    }
+    if is_persisted is not None:
+        payload["is_persisted"] = is_persisted
+    return payload
+
+
 @board_kb_operation
 def chat_with_agent(
     question: str,
@@ -366,10 +531,16 @@ def chat_with_agent(
     model: Model | None = None,
     retriever: Retriever | None = None,
     board_provider: BoardDataProvider | None = None,
+    board_context_provider: BoardContextProvider | None = None,
     github_provider: GitHubDataProvider | None = None,
     github_enabled: bool | None = None,
     tool_registry: ToolRegistry | None = None,
+    history: Sequence[Message] = (),
+    user_role: str | None = None,
+    domain_category: str | None = None,
     clock: Callable[[], float] = time.monotonic,
+    on_event: Callable[[str, dict[str, object]], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> RunResult:
     """Run bounded Agent chat against authorized Board and optional GitHub tools."""
     if not isinstance(question, str) or not question.strip():
@@ -390,6 +561,12 @@ def chat_with_agent(
     if active_board_provider is None and tool_registry is None:
         active_board_provider = _resolve_board_provider()
         should_close_provider = active_board_provider is not None
+
+    active_context_provider = board_context_provider
+    should_close_context = False
+    if active_context_provider is None and tool_registry is None:
+        active_context_provider = _resolve_board_context_provider()
+        should_close_context = active_context_provider is not None
 
     active_github_provider = github_provider
     should_close_github = False
@@ -415,9 +592,15 @@ def chat_with_agent(
             )
 
         has_github_tools = bool(active_github_repos)
+        has_extended_profile = (
+            has_github_tools
+            or bool(history)
+            or active_context_provider is not None
+            or on_event is not None
+        )
         if limits is not None:
             effective_limits = limits
-        elif has_github_tools:
+        elif has_extended_profile:
             effective_limits = Limits(
                 max_model_calls=8,
                 max_tool_calls=6,
@@ -430,11 +613,14 @@ def chat_with_agent(
 
         active_registry = tool_registry
         if active_registry is None and (
-            active_board_provider is not None or has_github_tools
+            active_board_provider is not None
+            or active_context_provider is not None
+            or has_github_tools
         ):
             active_registry = build_default_tool_registry(
                 retriever=active_retriever,
                 board_provider=active_board_provider,
+                board_context_provider=active_context_provider,
                 github_provider=active_github_provider if has_github_tools else None,
                 github_repos=active_github_repos,
             )
@@ -442,8 +628,8 @@ def chat_with_agent(
         active_model = model
         if active_model is None:
             try:
-                thinking_level = "low" if has_github_tools else "medium"
-                budget_seconds = 45.0 if has_github_tools else 30.0
+                thinking_level = "low" if has_extended_profile else "medium"
+                budget_seconds = 45.0 if has_extended_profile else 30.0
                 active_model = SessionModel(
                     create_llm_session(
                         clock=clock,
@@ -456,7 +642,13 @@ def chat_with_agent(
                     "AI model is not configured"
                 ) from None
 
-        return run(
+        if on_event is not None:
+            on_event(
+                "start",
+                {"request_id": context.request_id, "board_id": context.board_id},
+            )
+
+        result = run(
             question=question.strip(),
             context=context,
             model=active_model,
@@ -464,9 +656,56 @@ def chat_with_agent(
             tool_registry=active_registry,
             limits=effective_limits,
             clock=clock,
+            history=history,
+            user_role=user_role,
+            domain_category=domain_category,
+            on_event=on_event,
+            cancel_event=cancel_event,
         )
+        if on_event is not None:
+            if result.status in _STREAM_ERROR_STATUSES:
+                on_event(
+                    "error",
+                    {
+                        "request_id": result.request_id,
+                        "status": result.status,
+                        "reason_code": result.reason_code,
+                        "detail": _safe_error_detail(result.status),
+                    },
+                )
+            else:
+                on_event(
+                    "done",
+                    serialize_run_result_payload(
+                        result,
+                        board_id=context.board_id,
+                        question=question.strip(),
+                        is_persisted=False,
+                    ),
+                )
+        return result
     finally:
         if should_close_provider and hasattr(active_board_provider, "close"):
             active_board_provider.close()
+        if should_close_context and hasattr(active_context_provider, "close"):
+            active_context_provider.close()
         if should_close_github and hasattr(active_github_provider, "close"):
             active_github_provider.close()
+
+
+def stream_chat_with_agent(
+    question: str,
+    board_id: str | UUID,
+    *,
+    on_event: Callable[[str, dict[str, object]], None],
+    cancel_event: threading.Event | None = None,
+    **kwargs,
+) -> RunResult:
+    """Execute one Agent chat request while emitting ordered SSE event tuples."""
+    return chat_with_agent(
+        question,
+        board_id,
+        on_event=on_event,
+        cancel_event=cancel_event,
+        **kwargs,
+    )

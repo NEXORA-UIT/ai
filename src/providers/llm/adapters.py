@@ -1,7 +1,8 @@
 """Bridge the existing runner/grounded-answer protocols to one LLM session."""
 
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 
 from src.agent.runner import Message, ModelReply
 from src.answering.schemas import GroundedPrompt
@@ -36,6 +37,24 @@ class SessionModel:
             raise ValueError("Either tools or tool must be provided")
         definitions = tuple(tools) if tools is not None else (tool,)
         return self._session.complete(LlmRequest("agent", messages, tools=definitions))
+
+    def complete_stream(
+        self,
+        messages: tuple[Message, ...],
+        *,
+        tools: Sequence[dict[str, object]] | None = None,
+        tool: dict[str, object] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ModelReply:
+        if tools is None and tool is None:
+            raise ValueError("Either tools or tool must be provided")
+        definitions = tuple(tools) if tools is not None else (tool,)
+        return self._session.complete_stream(
+            LlmRequest("agent", messages, tools=definitions),
+            on_delta=on_delta,
+            cancel_event=cancel_event,
+        )
 
 
 class SessionAnswerClient:

@@ -221,7 +221,35 @@ class GeminiLlmProvider:
                 request, timeout_seconds=timeout_seconds, diagnostic=diagnostic
             )
 
-    async def _generate(self, request, *, timeout_seconds, diagnostic):
+    async def generate_stream(
+        self,
+        request: LlmRequest,
+        *,
+        timeout_seconds: float,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> ModelReply:
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds < 0.001
+        ):
+            raise TimeoutError("LLM provider timed out")
+        with GeminiAttemptDiagnostics(
+            enabled=self._diagnostics,
+            kind=request.kind,
+            thinking=self._thinking_level,
+            timeout_seconds=timeout_seconds,
+            model=self._model,
+        ) as diagnostic:
+            return await self._generate_stream(
+                request,
+                timeout_seconds=timeout_seconds,
+                diagnostic=diagnostic,
+                on_delta=on_delta,
+            )
+
+    def _prepare_request(self, request: LlmRequest, diagnostic):
         try:
             with diagnostic.phase("serialize"):
                 contents, instructions = _history(request.messages)
@@ -252,12 +280,14 @@ class GeminiLlmProvider:
                             ]
                         )
                     ]
+                return contents, config
         except (ValueError, KeyError, TypeError):
             raise LlmProtocolError() from None
 
+    def _create_client(self, *, timeout_seconds: float, diagnostic):
         try:
             with diagnostic.phase("client_setup"):
-                client = self._client_factory(
+                return self._client_factory(
                     api_key=self._api_key,
                     vertexai=False,
                     http_options=types.HttpOptions(
@@ -272,6 +302,12 @@ class GeminiLlmProvider:
                 )
         except Exception:
             raise LlmConfigurationError("invalid_provider_config") from None
+
+    async def _generate(self, request, *, timeout_seconds, diagnostic):
+        contents, config = self._prepare_request(request, diagnostic)
+        client = self._create_client(
+            timeout_seconds=timeout_seconds, diagnostic=diagnostic
+        )
         try:
             with diagnostic.phase("generate"):
                 response = await client.aio.models.generate_content(
@@ -281,6 +317,103 @@ class GeminiLlmProvider:
                 )
             with diagnostic.phase("parse"):
                 return _reply(response, kind=request.kind)
+        except errors.APIError as exc:
+            if isinstance(exc.code, int) and 100 <= exc.code <= 599:
+                raise LlmHttpError(exc.code) from None
+            raise LlmProtocolError() from None
+        except httpx.TimeoutException:
+            raise TimeoutError("LLM provider timed out") from None
+        except httpx.HTTPError:
+            raise LlmTransportError() from None
+        except (ValidationError, ValueError, TypeError):
+            raise LlmProtocolError() from None
+        finally:
+            with diagnostic.phase("cleanup"):
+                try:
+                    await client.aio.aclose()
+                finally:
+                    client.close()
+
+    async def _generate_stream(
+        self, request, *, timeout_seconds, diagnostic, on_delta=None
+    ) -> ModelReply:
+        contents, config = self._prepare_request(request, diagnostic)
+        client = self._create_client(
+            timeout_seconds=timeout_seconds, diagnostic=diagnostic
+        )
+        try:
+            raw_parts: list[types.Part] = []
+            texts: list[str] = []
+            calls: list[ToolCall] = []
+            finish_reason = None
+            with diagnostic.phase("generate"):
+                stream = await client.aio.models.generate_content_stream(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+                async for chunk in stream:
+                    candidates = chunk.candidates or []
+                    if len(candidates) > 1:
+                        raise LlmProtocolError()
+                    if not candidates:
+                        continue
+                    candidate = candidates[0]
+                    if candidate.finish_reason is not None:
+                        finish_reason = candidate.finish_reason
+                    if candidate.content and candidate.content.parts:
+                        for part in candidate.content.parts:
+                            raw_parts.append(part.model_copy(deep=True))
+                            if part.thought:
+                                continue
+                            if part.function_call is not None:
+                                call = part.function_call
+                                if (
+                                    request.kind != "agent"
+                                    or not call.name
+                                    or not isinstance(call.args, dict)
+                                ):
+                                    raise LlmProtocolError()
+                                call_id = call.id or f"gemini-{uuid4().hex}"
+                                calls.append(
+                                    ToolCall(
+                                        call_id,
+                                        call.name,
+                                        json.dumps(
+                                            call.args,
+                                            ensure_ascii=False,
+                                            separators=(",", ":"),
+                                            allow_nan=False,
+                                        ),
+                                    )
+                                )
+                            elif part.text is not None:
+                                texts.append(part.text)
+                                if on_delta is not None and part.text:
+                                    on_delta(part.text)
+                            else:
+                                raise LlmProtocolError()
+            with diagnostic.phase("parse"):
+                if finish_reason in ("MAX_TOKENS", "CONTINUATION"):
+                    raise ModelIncompleteError("provider_incomplete")
+                if finish_reason != "STOP":
+                    raise LlmProtocolError()
+                text = "".join(texts)
+                if not text.strip() and not calls:
+                    raise LlmProtocolError()
+                content = types.Content(role="model", parts=raw_parts)
+                return ModelReply(
+                    text,
+                    tuple(calls),
+                    (
+                        {
+                            "provider": "gemini",
+                            "content": content.model_dump(
+                                mode="json", exclude_none=True
+                            ),
+                        },
+                    ),
+                )
         except errors.APIError as exc:
             if isinstance(exc.code, int) and 100 <= exc.code <= 599:
                 raise LlmHttpError(exc.code) from None
