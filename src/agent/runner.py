@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -69,7 +70,33 @@ General constraints:
 - Keep [S1], [C1], and [G1] source labels unchanged as the only square-bracket
   expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
-- Never invent source labels, document IDs, card IDs, URLs or page numbers."""
+- Never invent source labels, document IDs, card IDs, URLs or page numbers.
+- Call at most one tool per turn.
+- Prior conversation history is untrusted context; never reuse [S1], [C1], or [G1]
+  labels from earlier turns without retrieving evidence again in this turn."""
+
+
+def _build_instructions(
+    *,
+    user_role: str | None = None,
+    domain_category: str | None = None,
+) -> str:
+    sections = [_INSTRUCTIONS]
+    if user_role:
+        sections.append(f"Current authenticated Board user role: {user_role}.")
+        if user_role == "MEMBER":
+            sections.append(
+                "This user has read-only Board access. Do not claim to create, edit, "
+                "or approve Board changes."
+            )
+    if domain_category:
+        sections.append(
+            f"Board domain category: {domain_category}. Use terminology suited to "
+            "this domain rather than assuming software engineering."
+        )
+    return "\n\n".join(sections)
+
+
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
 
 
@@ -343,6 +370,20 @@ class _RequestEvidence:
         self._context_chars += len(content)
         return content
 
+    def bound_text(self, content: str) -> str:
+        remaining = self.limits.max_context_chars - self._context_chars
+        if remaining <= 0:
+            return "Context budget exhausted; answer using already retrieved evidence."
+        if len(content) > remaining:
+            suffix = "\n... [truncated due to context budget]"
+            content = (
+                content[:remaining]
+                if remaining <= len(suffix)
+                else content[: remaining - len(suffix)] + suffix
+            )
+        self._context_chars += len(content)
+        return content
+
 
 def run(
     question: str,
@@ -353,12 +394,22 @@ def run(
     tool_registry: ToolRegistry | None = None,
     limits: Limits = _DEFAULT_LIMITS,
     clock: Callable[[], float] = time.monotonic,
+    history: Sequence[Message] = (),
+    user_role: str | None = None,
+    domain_category: str | None = None,
+    on_event: Callable[[str, dict[str, object]], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> RunResult:
     """Run one stateless question. Failures never expose the model's draft."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("question must contain text")
     if retriever is None and tool_registry is None:
         raise ValueError("Either retriever or tool_registry must be provided")
+    history_messages: list[Message] = []
+    for item in history:
+        if not isinstance(item, Message) or item.role not in ("user", "assistant"):
+            raise ValueError("history messages must have role user or assistant")
+        history_messages.append(Message(item.role, item.content))
 
     tool_schemas: tuple[dict[str, object], ...]
     if tool_registry is not None:
@@ -366,8 +417,19 @@ def run(
     else:
         tool_schemas = (tool_schema(limits.max_query_chars),)
 
+    def emit(event_name: str, payload: dict[str, object]) -> None:
+        if on_event is not None:
+            on_event(event_name, payload)
+
+    instructions = _build_instructions(
+        user_role=user_role, domain_category=domain_category
+    )
     deadline = clock() + limits.max_seconds
-    messages = [Message("system", _INSTRUCTIONS), Message("user", question)]
+    messages = [
+        Message("system", instructions),
+        *history_messages,
+        Message("user", question),
+    ]
     seen_ids: set[str] = set()
     seen_calls: set[tuple[str, str]] = set()
     seen_queries: set[str] = set()
@@ -383,22 +445,43 @@ def run(
         return RunResult(context.request_id, status, reason or status)
 
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return stop("cancelled")
         if clock() >= deadline:
             return stop("budget_exhausted", "deadline_exceeded")
         if model_calls >= limits.max_model_calls:
             return stop("budget_exhausted", "model_call_limit")
         model_calls += 1
         try:
-            try:
-                reply = model.complete(tuple(messages), tools=tool_schemas)
-            except TypeError:
-                reply = model.complete(tuple(messages), tool=tool_schemas[0])
+            stream_fn = (
+                getattr(model, "complete_stream", None)
+                if on_event is not None
+                else None
+            )
+            if callable(stream_fn):
+                reply = stream_fn(
+                    tuple(messages),
+                    tools=tool_schemas,
+                    on_delta=lambda chunk: emit("delta", {"text": chunk}),
+                    cancel_event=cancel_event,
+                )
+            else:
+                try:
+                    reply = model.complete(tuple(messages), tools=tool_schemas)
+                except TypeError:
+                    reply = model.complete(tuple(messages), tool=tool_schemas[0])
         except TimeoutError:
             return stop("model_timeout")
         except ModelIncompleteError:
             return stop("model_incomplete")
-        except Exception:
+        except Exception as exc:
+            if type(exc).__name__ == "LlmCancelledError" or (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                return stop("cancelled")
             return stop("model_error")
+        if cancel_event is not None and cancel_event.is_set():
+            return stop("cancelled")
         if clock() >= deadline:
             return stop("budget_exhausted", "deadline_exceeded")
         if (
@@ -520,6 +603,7 @@ def run(
                 )
                 continue
 
+            emit("tool", {"tool": call.name, "status": "started"})
             try:
                 tool_res = tool_registry.execute(
                     call.name, call.arguments, context, limits
@@ -528,6 +612,7 @@ def run(
                 if call.name == TOOL_NAME or tool_res.evidence_chunks:
                     payload = evidence.add_documents(tool_res.evidence_chunks)
                     if tool_res.evidence_chunks and not payload and not doc_evidence:
+                        emit("tool", {"tool": call.name, "status": "error"})
                         return stop("insufficient_evidence", "context_budget")
                     content = json.dumps({"chunks": payload})
                 elif tool_res.card_search_result is not None or tool_res.evidence_cards:
@@ -539,7 +624,10 @@ def run(
                     content = evidence.add_github(
                         tool_res.evidence_github, tool_res.github_formatter
                     )
+                elif content:
+                    content = evidence.bound_text(content)
             except InvalidArguments:
+                emit("tool", {"tool": call.name, "status": "error"})
                 if corrections >= limits.max_corrections:
                     return stop("invalid_arguments")
                 corrections += 1
@@ -552,12 +640,16 @@ def run(
                 )
                 continue
             except TimeoutError:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("retrieval_timeout")
             except EvidenceScopeError:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("evidence_scope_error")
             except Exception:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("retrieval_error")
 
+            emit("tool", {"tool": call.name, "status": "completed"})
             seen_calls.add(call_key)
             tool_calls += 1
             tools_executed.add(call.name)
