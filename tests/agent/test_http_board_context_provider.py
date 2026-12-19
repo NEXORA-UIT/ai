@@ -99,7 +99,42 @@ def test_get_members_workload_omits_email_and_pii() -> None:
     assert member.active_cards == 3
     assert member.overdue_cards == 1
     assert member.max_active_cards == 5
+    assert member.headline is None
+    assert member.user_skills == ()
     assert "secret-pii@example.com" not in repr(member)
+
+
+def test_get_members_workload_parses_user_fallback_profile_fields() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "board_id": BOARD_ID,
+                "members": [
+                    {
+                        "user_id": "u-2",
+                        "display_name": "Tran Thi B",
+                        "role": "MEMBER",
+                        "specialty": None,
+                        "skills": [],
+                        "headline": "Senior Business Analyst",
+                        "user_skills": ["SRS", "  Stakeholder Mapping  "],
+                        "active_cards": 1,
+                        "overdue_cards": 0,
+                        "max_active_cards": 5,
+                    }
+                ],
+            },
+        )
+
+    with _provider(handler) as provider:
+        res = provider.get_members_workload(BOARD_ID)
+
+    member = res.members[0]
+    assert member.specialty is None
+    assert member.skills == ()
+    assert member.headline == "Senior Business Analyst"
+    assert member.user_skills == ("SRS", "Stakeholder Mapping")
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -289,6 +289,24 @@ class AgentChatRequest(BaseModel):
         return self
 
 
+class AgentProposedAction(BaseModel):
+    """Non-persisted HITL action proposal returned for Backend storage/review."""
+
+    clientProposalId: str
+    actionType: Literal[
+        "CREATE_CARD",
+        "CREATE_CARDS_BATCH",
+        "BREAKDOWN_CARD_TASKS",
+        "RESCHEDULE_CARD",
+        "REASSIGN_CARD",
+        "MOVE_CARD",
+        "LINK_DEPENDENCIES",
+    ]
+    summary: str
+    payloadJson: dict[str, Any]
+    targetSnapshotsJson: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class AgentChatResponse(BaseModel):
     """Agent response with grounded answer, execution status, and verified citations."""
 
@@ -301,3 +319,4 @@ class AgentChatResponse(BaseModel):
     citations: list[AgentCitation] = Field(default_factory=list)
     referenced_cards: list[AgentCardReference] = Field(default_factory=list)
     github_references: list[AgentGitHubReference] = Field(default_factory=list)
+    proposed_actions: list[AgentProposedAction] = Field(default_factory=list)

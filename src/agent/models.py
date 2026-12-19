@@ -30,6 +30,9 @@ class CardSummary:
     list_name: str
     due_date: str | None = None
     is_overdue: bool = False
+    card_key: str | None = None
+    list_id: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

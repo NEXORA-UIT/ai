@@ -207,6 +207,16 @@ class HttpBoardContextProvider(BoardContextProvider):
                 if isinstance(raw_skills, list)
                 else ()
             )
+            raw_user_skills = entry.get("user_skills")
+            user_skills = (
+                tuple(
+                    str(s).strip()
+                    for s in raw_user_skills
+                    if isinstance(s, str) and s.strip()
+                )
+                if isinstance(raw_user_skills, list)
+                else ()
+            )
             active_cards = _optional_int(entry.get("active_cards"))
             overdue_cards = _optional_int(entry.get("overdue_cards"))
             # Intentionally omit email or other PII fields from the model context.
@@ -229,6 +239,12 @@ class HttpBoardContextProvider(BoardContextProvider):
                     active_cards=max(0, active_cards or 0),
                     overdue_cards=max(0, overdue_cards or 0),
                     max_active_cards=_optional_int(entry.get("max_active_cards")),
+                    headline=(
+                        str(entry["headline"])
+                        if entry.get("headline") is not None
+                        else None
+                    ),
+                    user_skills=user_skills,
                 )
             )
         return MembersWorkloadResult(

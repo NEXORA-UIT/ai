@@ -133,6 +133,9 @@ def test_format_board_summary() -> None:
     assert "Total Active Cards: 10" in formatted
     assert "Overdue Cards: 2" in formatted
     assert "Backlog" in formatted
+    assert "listId:" not in formatted
+    with_ids = format_board_summary(provider.summary, include_ids=True)
+    assert "listId: l1" in with_ids
 
 
 def test_format_card_search_result() -> None:

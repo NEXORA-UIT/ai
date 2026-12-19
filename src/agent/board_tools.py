@@ -142,7 +142,7 @@ def validate_search_cards_args(
     return result
 
 
-def format_board_summary(summary: BoardSummary) -> str:
+def format_board_summary(summary: BoardSummary, *, include_ids: bool = False) -> str:
     lines = [
         f"Board Summary for '{summary.title}':",
         f"- Board ID: {summary.board_id}",
@@ -155,7 +155,10 @@ def format_board_summary(summary: BoardSummary) -> str:
         "- Lists Breakdown:",
     ]
     for lst in summary.lists:
-        lines.append(f"  * {lst.name} ({lst.status_group}): {lst.card_count} card(s)")
+        id_suffix = f" (listId: {lst.id})" if include_ids else ""
+        lines.append(
+            f"  * {lst.name} ({lst.status_group}){id_suffix}: {lst.card_count} card(s)"
+        )
     return "\n".join(lines)
 
 
@@ -163,6 +166,7 @@ def format_card_search_result(
     result: CardSearchResult,
     *,
     labels: Sequence[str] | None = None,
+    include_ids: bool = False,
 ) -> tuple[str, tuple[CardSummary, ...]]:
     if not result.cards:
         return "No cards found matching the search criteria.", ()
@@ -176,8 +180,13 @@ def format_card_search_result(
     for label, card in zip(labels, result.cards, strict=True):
         status_note = "OVERDUE" if card.is_overdue else "On Track"
         due_str = card.due_date if card.due_date else "None"
+        id_line = ""
+        if include_ids:
+            key_part = f", cardKey: {card.card_key}" if card.card_key else ""
+            id_line = f"  - cardId: {card.id}{key_part}\n"
         lines.append(
             f"{label} {card.title}\n"
+            f"{id_line}"
             f"  - List: {card.list_name} ({card.status_group})\n"
             f"  - Priority: {card.priority}\n"
             f"  - Due Date: {due_str}\n"

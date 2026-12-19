@@ -379,3 +379,42 @@ def test_summary_normalizes_equivalent_uuid_before_returning_scope():
     ) as provider:
         summary = provider.get_board_summary("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
     assert summary.board_id == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+
+def test_search_board_cards_parses_optional_occ_fields():
+    board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "cards": [
+                    {
+                        "id": "c-1",
+                        "card_key": "NX-12",
+                        "list_id": "l-1",
+                        "title": "Finalize landing copy",
+                        "priority": "HIGH",
+                        "status_group": "TODO",
+                        "list_name": "To Do",
+                        "due_date": "2026-12-28T00:00:00Z",
+                        "updated_at": "2026-12-19T05:00:00Z",
+                        "is_overdue": False,
+                    }
+                ],
+                "total_count": 1,
+                "has_more": False,
+            },
+        )
+
+    with HttpBoardDataProvider(
+        "http://test-backend",
+        "synthetic-key",
+        transport=httpx.MockTransport(handler),
+    ) as provider:
+        res = provider.search_board_cards(board_id, limit=10)
+
+    card = res.cards[0]
+    assert card.card_key == "NX-12"
+    assert card.list_id == "l-1"
+    assert card.updated_at == "2026-12-19T05:00:00Z"
