@@ -21,7 +21,9 @@
 - Duplicate detection: normalized exact match or token Jaccard ≥ `0.85`. `CREATE_CARD` rejects duplicates (`duplicate_card`); `CREATE_CARDS_BATCH` filters duplicates into `skippedDuplicates` (rejects with `all_duplicates` when empty).
 - AI remains stateless (`is_persisted: false` in SSE `done`, no fake DB `id`).
 - Active proposal profile: `Limits(10, 8, 60.0s, max_context_chars=24_000)`, `LlmBudget(50.0)`, `thinking_level="low"`.
+- Fail-closed lazy fetch: if required `lists`, `cards`, or `members` cannot be fetched due to provider failure, return safe tool error JSON `{"error": "context_unavailable", "message": "..."}` rather than proposing blindly. Proposals with empty `suggestedAssigneeIds` are allowed to remain unassigned without fetching `members`.
 - Product code, messages, and errors in English; specs/plans/handovers/PR comments in Vietnamese.
+- **Status:** Final plan locked via `/grill-me` (2026-12-19) — paused before implementation until user instructs to start.
 
 ## Review Focus
 
@@ -106,7 +108,7 @@
 
 - [ ] **Step 1: Write failing integration tests** in `tests/agent/test_proposal_integration.py` covering:
   - `MEMBER` and `user_role=None` never receive `propose_board_action`; hallucinated call stops with `invalid_tool`.
-  - `OWNER`/`PM` receive `propose_board_action`, lazy cache triggers provider lookup cleanly even if LLM skipped earlier search, and `EvidenceScopeError` aborts turn (`evidence_scope_error`).
+  - `OWNER`/`PM` receive `propose_board_action`, lazy cache triggers provider lookup cleanly even if LLM skipped earlier search, provider failures during required lazy fetch fail closed with `context_unavailable` (while unassigned proposals without `suggestedAssigneeIds` still succeed without `members`), and `EvidenceScopeError` aborts turn (`evidence_scope_error`).
   - Max `5` proposals per turn enforced (`proposal_limit_reached`).
   - Repeated creation of same title in same turn or against existing Board card is blocked.
   - Runtime profile applies `(10, 8, 60.0)`, `max_context_chars=24_000`, `budget_seconds=50.0`, `thinking_level="low"` for `OWNER`/`PM`.
