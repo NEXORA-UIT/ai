@@ -195,12 +195,24 @@ async def agent_board_chat_stream(
         if not ready_future.done():
             ready_future.set_result(exc)
 
+    def _safe_resolve_ready(exc: Exception | None) -> None:
+        try:
+            loop.call_soon_threadsafe(_resolve_ready, exc)
+        except RuntimeError:
+            pass
+
+    def _safe_put(item: tuple[str, dict[str, object]] | None) -> None:
+        try:
+            loop.call_soon_threadsafe(event_queue.put_nowait, item)
+        except RuntimeError:
+            pass
+
     def _on_event(name: str, payload: dict[str, object]) -> None:
         nonlocal started
         if name == "start" and not started:
             started = True
-            loop.call_soon_threadsafe(_resolve_ready, None)
-        loop.call_soon_threadsafe(event_queue.put_nowait, (name, payload))
+            _safe_resolve_ready(None)
+        _safe_put((name, payload))
 
     def _worker() -> None:
         try:
@@ -218,11 +230,10 @@ async def agent_board_chat_stream(
                 )
         except Exception as exc:
             if not started:
-                loop.call_soon_threadsafe(_resolve_ready, exc)
+                _safe_resolve_ready(exc)
             else:
                 logger.exception("Agent stream execution failed")
-                loop.call_soon_threadsafe(
-                    event_queue.put_nowait,
+                _safe_put(
                     (
                         "error",
                         {
@@ -231,17 +242,21 @@ async def agent_board_chat_stream(
                             "reason_code": "model_error",
                             "detail": "Agent execution failed.",
                         },
-                    ),
+                    )
                 )
         finally:
             if not started:
-                loop.call_soon_threadsafe(_resolve_ready, None)
-            loop.call_soon_threadsafe(event_queue.put_nowait, None)
+                _safe_resolve_ready(None)
+            _safe_put(None)
 
     worker_thread = threading.Thread(target=_worker, daemon=True)
     worker_thread.start()
 
-    startup_error = await ready_future
+    try:
+        startup_error = await ready_future
+    except BaseException:
+        cancel_event.set()
+        raise
     if startup_error is not None:
         cancel_event.set()
         _raise_agent_http_error(startup_error)
@@ -249,12 +264,12 @@ async def agent_board_chat_stream(
     async def _event_generator():
         try:
             while True:
-                if await http_request.is_disconnected():
-                    cancel_event.set()
-                    break
                 try:
                     item = await asyncio.wait_for(event_queue.get(), timeout=0.1)
                 except TimeoutError:
+                    if await http_request.is_disconnected():
+                        cancel_event.set()
+                        break
                     continue
                 if item is None:
                     break

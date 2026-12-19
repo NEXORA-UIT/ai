@@ -250,3 +250,43 @@ def test_extended_runtime_profile_for_stream_and_multi_turn(monkeypatch) -> None
     )
     assert captured_session["thinking_level"] == "low"
     assert captured_session["budget_seconds"] == 45.0
+
+
+def test_legacy_single_tool_stream_emits_tool_events_and_error_statuses() -> None:
+    model = StreamingFakeModel(
+        ModelReply(
+            tool_calls=(ToolCall("c1", "search_board_documents", '{"query":"launch"}'),)
+        ),
+        ModelReply("Launch target date is 2026-12-30 [S1]."),
+    )
+    events: list[tuple[str, dict]] = []
+    res = run(
+        "When is launch?",
+        RequestContext("req-legacy", BOARD_A),
+        model=model,
+        retriever=FakeRetriever(BOARD_A),
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert res.status == "answered"
+    assert ("tool", {"tool": "search_board_documents", "status": "started"}) in events
+    assert (
+        "tool",
+        {"tool": "search_board_documents", "status": "completed"},
+    ) in events
+
+    # Non-answered status like tool_required emits error instead of done.
+    err_events: list[tuple[str, dict]] = []
+    err_res = stream_chat_with_agent(
+        "No tool",
+        BOARD_A,
+        model=StreamingFakeModel(
+            ModelReply("Guessing without tool."),
+            ModelReply("Still guessing without tool."),
+        ),
+        retriever=FakeRetriever(BOARD_A),
+        on_event=lambda name, payload: err_events.append((name, payload)),
+    )
+    assert err_res.status == "tool_required"
+    assert err_events[-1][0] == "error"
+    assert err_events[-1][1]["status"] == "tool_required"
+    assert all(name != "done" for name, _ in err_events)

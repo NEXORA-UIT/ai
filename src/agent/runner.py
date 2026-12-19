@@ -687,6 +687,7 @@ def run(
             seen_queries.add(normalized_query)
             tool_calls += 1
             tools_executed.add(call.name)
+            emit("tool", {"tool": call.name, "status": "started"})
             try:
                 chunks = tuple(
                     retriever.search(
@@ -698,11 +699,16 @@ def run(
                 for chunk in chunks:
                     _check_evidence(chunk, context.board_id)
             except TimeoutError:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("retrieval_timeout")
             except EvidenceScopeError:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("evidence_scope_error")
             except Exception:
+                emit("tool", {"tool": call.name, "status": "error"})
                 return stop("retrieval_error")
+
+            emit("tool", {"tool": call.name, "status": "completed"})
 
             if clock() >= deadline:
                 return stop("budget_exhausted", "deadline_exceeded")

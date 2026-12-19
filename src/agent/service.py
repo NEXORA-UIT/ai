@@ -447,6 +447,10 @@ _STREAM_ERROR_STATUSES = frozenset(
         "protocol_error",
         "retrieval_error",
         "retrieval_timeout",
+        "budget_exhausted",
+        "invalid_arguments",
+        "invalid_tool",
+        "tool_required",
     }
 )
 
@@ -460,6 +464,8 @@ def _safe_error_detail(status: str) -> str:
         return "Upstream evidence scope validation failed."
     if status == "cancelled":
         return "Request was cancelled."
+    if status == "budget_exhausted":
+        return "Assistant request exceeded its execution budget."
     return "Agent execution failed."
 
 
