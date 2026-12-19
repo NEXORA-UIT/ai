@@ -22,12 +22,14 @@
 | `p95_llm_ttft_ms` | `<= 1800.0` | 901.996 (PASS) | 2349.748 (BELOW_TARGET) |
 | `p95_e2e_ms` | `<= 5000.0` | 1592.224 (PASS) | 3088.628 (PASS) |
 
-## 2. Phân tích ca thất bại / dưới ngưỡng — `LOW`
+## 2. Phân tích ca thất bại / dưới ngưỡng
+
+### 2.1 `LOW`
 - **Câu #9** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Công cụ get_board_quick_notes trả về mặc định và tối đa bao nhiêu ghi chú?
 - **Câu #11** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Pipeline RAG của Nexora dùng model embedding nào và bao nhiêu chiều vector?
 - **Câu #17** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Kênh realtime của Nexora dùng công nghệ nào và có dùng Socket.IO không?
 
-## 2. Phân tích ca thất bại / dưới ngưỡng — `MEDIUM`
+### 2.2 `MEDIUM`
 - **Câu #6** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Khi nào một Card bị chặn không được chuyển sang trạng thái DONE?
 - **Câu #9** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Công cụ get_board_quick_notes trả về mặc định và tối đa bao nhiêu ghi chú?
 - **Câu #11** (`answered`, answerable=True, refused=False, faithfulness=1.0, relevance=0.6667): Pipeline RAG của Nexora dùng model embedding nào và bao nhiêu chiều vector?

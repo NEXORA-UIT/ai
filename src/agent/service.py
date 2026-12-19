@@ -866,7 +866,12 @@ def chat_with_agent(
 
         def _wrapped_on_event(name: str, payload: dict[str, object]) -> None:
             nonlocal first_delta_ms
-            if name == "delta" and first_delta_ms is None:
+            if (
+                name == "delta"
+                and first_delta_ms is None
+                and isinstance(payload.get("text"), str)
+                and payload["text"]
+            ):
                 first_delta_ms = (time.perf_counter() - turn_started) * 1000
             if on_event is not None:
                 on_event(name, payload)
@@ -892,6 +897,27 @@ def chat_with_agent(
             cancel_event=cancel_event,
         )
         e2e_ms = (time.perf_counter() - turn_started) * 1000
+        if on_event is not None:
+            if result.status in _STREAM_ERROR_STATUSES:
+                on_event(
+                    "error",
+                    {
+                        "request_id": result.request_id,
+                        "status": result.status,
+                        "reason_code": result.reason_code,
+                        "detail": _safe_error_detail(result.status),
+                    },
+                )
+            else:
+                on_event(
+                    "done",
+                    serialize_run_result_payload(
+                        result,
+                        board_id=context.board_id,
+                        question=question.strip(),
+                        is_persisted=False,
+                    ),
+                )
         emit_trace_safely(
             TraceRecord(
                 request_id=result.request_id,
@@ -916,27 +942,6 @@ def chat_with_agent(
                 answer_preview=result.answer,
             )
         )
-        if on_event is not None:
-            if result.status in _STREAM_ERROR_STATUSES:
-                on_event(
-                    "error",
-                    {
-                        "request_id": result.request_id,
-                        "status": result.status,
-                        "reason_code": result.reason_code,
-                        "detail": _safe_error_detail(result.status),
-                    },
-                )
-            else:
-                on_event(
-                    "done",
-                    serialize_run_result_payload(
-                        result,
-                        board_id=context.board_id,
-                        question=question.strip(),
-                        is_persisted=False,
-                    ),
-                )
         return result
     finally:
         if should_close_provider and hasattr(active_board_provider, "close"):

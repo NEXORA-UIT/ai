@@ -330,13 +330,13 @@ def _render_report_md(scorecard_ab: Mapping[str, object]) -> str:
         )
         lines.append(f"| `{metric_key}` | `{op} {target}` | {low_str} | {med_str} |")
 
-    for mode_label, block in (("LOW", low), ("MEDIUM", med)):
+    if isinstance(low, Mapping) or isinstance(med, Mapping):
+        lines.extend(["", "## 2. Phân tích ca thất bại / dưới ngưỡng"])
+    for sub_idx, (mode_label, block) in enumerate((("LOW", low), ("MEDIUM", med)), 1):
         if not isinstance(block, Mapping):
             continue
         failures = block.get("failures", [])
-        lines.extend(
-            ["", f"## 2. Phân tích ca thất bại / dưới ngưỡng — `{mode_label}`"]
-        )
+        lines.extend(["", f"### 2.{sub_idx} `{mode_label}`"])
         if not failures:
             lines.append("- Không có ca thất bại nào trong lượt chạy này.")
         else:

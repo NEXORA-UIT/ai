@@ -142,14 +142,14 @@ class RuntimeLangfuseTracer:
                 attributes.append(
                     _attribute(
                         "langfuse.observation.input",
-                        redact_secrets(record.question_preview[:_MAX_PREVIEW_CHARS]),
+                        redact_secrets(record.question_preview)[:_MAX_PREVIEW_CHARS],
                     )
                 )
             if record.answer_preview:
                 attributes.append(
                     _attribute(
                         "langfuse.observation.output",
-                        redact_secrets(record.answer_preview[:_MAX_PREVIEW_CHARS]),
+                        redact_secrets(record.answer_preview)[:_MAX_PREVIEW_CHARS],
                     )
                 )
 

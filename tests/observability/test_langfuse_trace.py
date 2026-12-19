@@ -196,3 +196,93 @@ def test_runtime_wiring_in_answer_and_agent_is_fail_open(monkeypatch) -> None:
     assert records[-1].route_kind == "agent_stream"
     assert records[-1].llm_ttft_ms is not None
     assert records[-1].e2e_ms >= 0
+
+
+def test_redacts_secret_crossing_preview_truncation_boundary() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    prefix = "ghp_1234567890"
+    fake_secret = prefix + "abcdefghijklmnopqrstuvwxyz"
+    crossing_text = ("a" * 490) + fake_secret + " trailing"
+
+    with RuntimeLangfuseTracer(
+        public_key="pk-test",
+        secret_key="sk-test",
+        base_url="https://langfuse.example",
+        capture_text=True,
+        transport=httpx.MockTransport(handler),
+    ) as tracer:
+        tracer.record_trace(
+            _sample_record(question=crossing_text, answer=crossing_text)
+        )
+
+    payload = json.loads(captured[0].content.decode("utf-8"))
+    attrs = {
+        a["key"]: a["value"]["stringValue"]
+        for a in payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+        if "stringValue" in a["value"]
+    }
+    assert prefix not in attrs["langfuse.observation.input"]
+    assert prefix not in attrs["langfuse.observation.output"]
+    assert len(attrs["langfuse.observation.input"]) <= 500
+    assert len(attrs["langfuse.observation.output"]) <= 500
+
+
+def test_stream_emits_done_before_langfuse_trace_export(monkeypatch) -> None:
+    timeline: list[str] = []
+    recorded: list[TraceRecord] = []
+
+    class OrderingTracer:
+        def record_trace(self, record: TraceRecord) -> None:
+            recorded.append(record)
+            timeline.append("trace")
+
+    from src.agent.runner import ToolCall
+    from src.persistence import board_index
+    from tests.agent.test_multi_turn_stream import FakeBoardContext, FakeRetriever
+    from tests.persistence.test_board_index import Connection
+
+    monkeypatch.setattr(board_index, "_connect_index", lambda _storage: Connection())
+    monkeypatch.setattr(langfuse_trace, "get_runtime_tracer", lambda: OrderingTracer())
+
+    class FakeStreamModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, messages, *, tools=None, tool=None):
+            return ModelReply("done")
+
+        def complete_stream(
+            self, messages, *, tools=None, tool=None, on_delta=None, cancel_event=None
+        ):
+            self.calls += 1
+            if self.calls == 1:
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall(
+                            "c1",
+                            "search_board_documents",
+                            json.dumps({"query": "launch"}),
+                        ),
+                    )
+                )
+            if on_delta is not None:
+                on_delta("")
+                on_delta("Launch is 2026-12-30 [S1].")
+            return ModelReply("Launch is 2026-12-30 [S1].")
+
+    result = stream_chat_with_agent(
+        "When is launch?",
+        BOARD_ID,
+        model=FakeStreamModel(),
+        retriever=FakeRetriever(BOARD_ID),
+        board_context_provider=FakeBoardContext(BOARD_ID),
+        on_event=lambda name, _payload: timeline.append(name),
+    )
+    assert result.status == "answered"
+    assert timeline[-2:] == ["done", "trace"]
+    assert recorded[-1].llm_ttft_ms is not None
