@@ -111,9 +111,10 @@ The [RAG architecture](docs/architecture/rag-architecture.md) records the respon
 
 ## Default RAG and Board Agent model
 
-The default LLM is `gemini-4-hydrogen` with medium thinking. Set server-side
-`GEMINI_API_KEY`; leave `GEMINI_CHAT_MODEL=gemini-4-hydrogen`. A different model
-is a configuration error. Groq/DeepSeek adapters remain for explicit legacy
+The default LLM is `gemini-3.5-flash-lite` with medium thinking. Set server-side
+`GEMINI_API_KEY`; leave `GEMINI_CHAT_MODEL=gemini-3.5-flash-lite` (or override
+with another valid `gemini-*` model). Non-Gemini or malformed model names are
+configuration errors. Groq/DeepSeek adapters remain for explicit legacy
 injection/tests and are not fallback providers.
 
 Each question has 30 seconds of cumulative active LLM time. Retrieval/tool time
