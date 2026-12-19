@@ -111,6 +111,29 @@ def test_format_members_workload_and_error_json() -> None:
     assert "SRS, User Stories" in text
     assert "active: 4/5" in text
     assert "overdue: 1" in text
+    assert "userId:" not in text
+
+    fallback = MembersWorkloadResult(
+        board_id="b-1",
+        members=(
+            MemberWorkloadItem(
+                user_id="u-2",
+                display_name="Binh",
+                role="MEMBER",
+                specialty=None,
+                skills=(),
+                headline="Senior BA",
+                user_skills=("SRS",),
+                active_cards=5,
+                overdue_cards=1,
+                max_active_cards=5,
+            ),
+        ),
+    )
+    with_ids = format_members_workload_result(fallback, include_ids=True)
+    assert "userId: u-2" in with_ids
+    assert "specialty: Senior BA" in with_ids
+    assert "skills: SRS" in with_ids
 
     err = json.loads(
         format_context_tool_error(

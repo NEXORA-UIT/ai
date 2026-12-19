@@ -153,7 +153,9 @@ def format_quick_notes_result(result: QuickNotesResult) -> str:
     return "\n".join([_UNTRUSTED_NOTES_HEADER, header, *rendered])
 
 
-def format_members_workload_result(result: MembersWorkloadResult) -> str:
+def format_members_workload_result(
+    result: MembersWorkloadResult, *, include_ids: bool = False
+) -> str:
     if not result.members:
         return f"{_UNTRUSTED_WORKLOAD_HEADER}\nNo members found on this Board."
     lines = [
@@ -168,12 +170,21 @@ def format_members_workload_result(result: MembersWorkloadResult) -> str:
             if member.max_active_cards is not None
             else str(member.active_cards)
         )
-        details = [f"role: {member.role}"]
-        if member.specialty:
-            details.append(f"specialty: {redact_secrets(member.specialty)}")
-        if member.skills:
+        details: list[str] = []
+        if include_ids:
+            details.append(f"userId: {member.user_id}")
+        details.append(f"role: {member.role}")
+        effective_specialty = (
+            member.specialty
+            if member.specialty and member.specialty.strip()
+            else member.headline
+        )
+        effective_skills = member.skills if member.skills else member.user_skills
+        if effective_specialty:
+            details.append(f"specialty: {redact_secrets(effective_specialty)}")
+        if effective_skills:
             details.append(
-                f"skills: {', '.join(redact_secrets(s) for s in member.skills)}"
+                f"skills: {', '.join(redact_secrets(s) for s in effective_skills)}"
             )
         details.append(f"active: {capacity}")
         details.append(f"overdue: {member.overdue_cards}")

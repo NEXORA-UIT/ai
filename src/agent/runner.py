@@ -93,7 +93,10 @@ def _build_instructions(
         elif user_role in ("OWNER", "PM"):
             sections.append(
                 "When proposing Board changes, use propose_board_action only after "
-                "inspecting existing cards, lists, and member workloads. Proposals "
+                "inspecting existing cards, lists, and member workloads. Use the "
+                "exact cardId, listId, and userId values returned by tools (never "
+                "@username or [C1] labels) inside propose_board_action arguments, "
+                "and never print raw internal IDs in your final answer. Proposals "
                 "require human approval and are never written directly to the "
                 "database. Leave overloaded or mismatched assignees unassigned with "
                 "an assignmentWarning."
@@ -323,7 +326,7 @@ class _RequestEvidence:
             )
         return payload
 
-    def add_cards(self, result: CardSearchResult) -> str:
+    def add_cards(self, result: CardSearchResult, *, include_ids: bool = False) -> str:
         cards: dict[str, CardSummary] = {}
         labels = []
         for card in result.cards:
@@ -339,7 +342,9 @@ class _RequestEvidence:
             cards[card.id] = self._card_sources[card.id]
             labels.append(f"[{label}]")
         content, _ = format_card_search_result(
-            replace(result, cards=tuple(cards.values())), labels=labels
+            replace(result, cards=tuple(cards.values())),
+            labels=labels,
+            include_ids=include_ids,
         )
         return content
 
@@ -637,7 +642,9 @@ def run(
                     search_result = tool_res.card_search_result or CardSearchResult(
                         tool_res.evidence_cards, len(tool_res.evidence_cards), False
                     )
-                    content = evidence.add_cards(search_result)
+                    content = evidence.add_cards(
+                        search_result, include_ids=(user_role in ("OWNER", "PM"))
+                    )
                 elif tool_res.evidence_github:
                     content = evidence.add_github(
                         tool_res.evidence_github, tool_res.github_formatter

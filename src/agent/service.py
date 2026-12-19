@@ -185,7 +185,11 @@ def build_default_tool_registry(
             scoped = replace(summary, board_id=board_id)
             summary_cache.clear()
             summary_cache.append(scoped)
-            return ToolExecutionResult(content=format_board_summary(scoped))
+            return ToolExecutionResult(
+                content=format_board_summary(
+                    scoped, include_ids=(user_role in _PROPOSAL_ROLES)
+                )
+            )
 
         registry.register(
             SUMMARY_TOOL_NAME,
@@ -254,7 +258,9 @@ def build_default_tool_registry(
             members_cache.clear()
             members_cache.append(workload.members)
             return ToolExecutionResult(
-                content=format_members_workload_result(workload),
+                content=format_members_workload_result(
+                    workload, include_ids=(user_role in _PROPOSAL_ROLES)
+                ),
                 is_empty_result=len(workload.members) == 0,
             )
 
