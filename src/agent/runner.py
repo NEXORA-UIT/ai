@@ -117,6 +117,23 @@ def _build_instructions(
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
 
+_CASUAL_GREETING_RE = re.compile(
+    r"(?i)^\s*(?:ch[aà]o|xin ch[aà]o|hello|hi|hey|yo|konnichiwa|ohayo|"
+    r"c[aả]m [oơ]n|thanks?|thank you|bye|t[aạ]m bi[eệ]t)\b"
+)
+_BOARD_KEYWORDS_RE = re.compile(
+    r"(?i)\b(?:board|card|th[eẻ]|task|list|sprint|overdue|qu[aá] h[aạ]n|"
+    r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh vi[eê]n|"
+    r"doc|document|t[aà]i li[eệ]u|github|repo|commit|pr|pull request|"
+    r"proposal|[đd][eề] xu[aấ]t|t[oó]m t[aắ]t|summary|progress|ti[eế]n [đd][oộ])\b"
+)
+
+
+def _is_casual_greeting(question: str) -> bool:
+    return bool(_CASUAL_GREETING_RE.search(question)) and not bool(
+        _BOARD_KEYWORDS_RE.search(question)
+    )
+
 
 @dataclass(frozen=True)
 class RequestContext:
@@ -522,6 +539,18 @@ def run(
 
         if not reply.tool_calls:
             if not tools_executed:
+                if (
+                    tool_registry is not None
+                    and reply.text.strip()
+                    and not _LABEL.findall(reply.text)
+                    and _is_casual_greeting(question)
+                ):
+                    return RunResult(
+                        context.request_id,
+                        "answered",
+                        "answered",
+                        reply.text,
+                    )
                 if corrections >= limits.max_corrections:
                     return stop("tool_required")
                 corrections += 1
