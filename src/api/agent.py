@@ -36,6 +36,10 @@ from src.api.security import require_service_key
 from src.persistence.board_index import BoardIndexError, board_kb_session
 from src.persistence.errors import DatabaseConnectionError
 from src.providers.llm.adapters import AI_UNAVAILABLE_MESSAGE
+from src.providers.llm.factory import (
+    LlmRuntimeConfig,
+    UnsupportedByokProviderError,
+)
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
 logger = logging.getLogger("uvicorn.error")
@@ -64,6 +68,11 @@ def _raise_agent_http_error(exc: Exception) -> None:
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Upstream evidence scope validation failed",
         ) from exc
+    if isinstance(exc, UnsupportedByokProviderError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -74,6 +83,18 @@ def _raise_agent_http_error(exc: Exception) -> None:
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="Agent execution failed",
     ) from exc
+
+
+def _to_runtime_llm_config(request: AgentChatRequest) -> LlmRuntimeConfig | None:
+    if request.llm_config is None:
+        return None
+    return LlmRuntimeConfig(
+        provider=request.llm_config.provider,
+        api_key=request.llm_config.api_key.get_secret_value(),
+        model_name=request.llm_config.model_name,
+        fallback_provider=request.llm_config.fallback_provider,
+        fallback_model_name=request.llm_config.fallback_model_name,
+    )
 
 
 def _to_runner_history(request: AgentChatRequest) -> tuple[Message, ...]:
@@ -115,6 +136,7 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 history=_to_runner_history(request),
                 user_role=request.user_role,
                 domain_category=request.domain_category,
+                llm_config=_to_runtime_llm_config(request),
             )
     except Exception as exc:
         _raise_agent_http_error(exc)
@@ -195,6 +217,7 @@ async def agent_board_chat_stream(
     cancel_event = threading.Event()
     started = False
     history_messages = _to_runner_history(request)
+    runtime_llm_config = _to_runtime_llm_config(request)
 
     def _resolve_ready(exc: Exception | None) -> None:
         if not ready_future.done():
@@ -230,6 +253,7 @@ async def agent_board_chat_stream(
                     history=history_messages,
                     user_role=request.user_role,
                     domain_category=request.domain_category,
+                    llm_config=runtime_llm_config,
                     on_event=_on_event,
                     cancel_event=cancel_event,
                 )
