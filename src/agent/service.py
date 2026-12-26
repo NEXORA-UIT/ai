@@ -93,7 +93,11 @@ from src.persistence.board_index import board_kb_operation
 from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
 from src.providers.llm.adapters import SessionModel
 from src.providers.llm.contracts import LlmConfigurationError
-from src.providers.llm.factory import create_llm_session
+from src.providers.llm.factory import (
+    LlmRuntimeConfig,
+    create_llm_session,
+    resolve_llm_target,
+)
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
@@ -676,6 +680,8 @@ def serialize_run_result_payload(
     board_id: str,
     question: str,
     is_persisted: bool | None = None,
+    provider: str | None = None,
+    model: str | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "request_id": result.request_id,
@@ -719,6 +725,10 @@ def serialize_run_result_payload(
     }
     if is_persisted is not None:
         payload["is_persisted"] = is_persisted
+    if provider is not None:
+        payload["provider"] = provider
+    if model is not None:
+        payload["model"] = model
     return payload
 
 
@@ -740,6 +750,7 @@ def chat_with_agent(
     history: Sequence[Message] = (),
     user_role: str | None = None,
     domain_category: str | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
     clock: Callable[[], float] = time.monotonic,
     on_event: Callable[[str, dict[str, object]], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -841,9 +852,17 @@ def chat_with_agent(
             )
 
         active_model = model
+        active_provider_name: str | None = None
+        active_model_name: str = (
+            os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
+            or DEFAULT_GEMINI_CHAT_MODEL
+        )
         thinking_level = "low" if has_extended_profile else "medium"
         if active_model is None:
             try:
+                active_provider_name, active_model_name, _ = resolve_llm_target(
+                    llm_config
+                )
                 budget_seconds = (
                     50.0
                     if has_proposal_tools
@@ -852,6 +871,7 @@ def chat_with_agent(
                 active_model = SessionModel(
                     create_llm_session(
                         clock=clock,
+                        llm_config=llm_config,
                         thinking_level=thinking_level,
                         budget_seconds=budget_seconds,
                     )
@@ -860,6 +880,10 @@ def chat_with_agent(
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
                 ) from None
+        elif llm_config is not None:
+            active_provider_name = llm_config.provider.strip().lower()
+            if llm_config.model_name:
+                active_model_name = llm_config.model_name.strip()
 
         turn_started = time.perf_counter()
         first_delta_ms: float | None = None
@@ -916,6 +940,8 @@ def chat_with_agent(
                         board_id=context.board_id,
                         question=question.strip(),
                         is_persisted=False,
+                        provider=active_provider_name,
+                        model=active_model_name if active_provider_name else None,
                     ),
                 )
         emit_trace_safely(
@@ -923,12 +949,7 @@ def chat_with_agent(
                 request_id=result.request_id,
                 board_id=context.board_id,
                 route_kind="agent_stream" if on_event is not None else "agent",
-                model=(
-                    os.environ.get(
-                        "GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL
-                    ).strip()
-                    or DEFAULT_GEMINI_CHAT_MODEL
-                ),
+                model=active_model_name,
                 thinking_level=thinking_level,
                 status=result.status,
                 citation_count=(

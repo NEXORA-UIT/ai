@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from src.documents.status import DocumentStatus
 from src.retrieval.config import (
@@ -204,7 +204,40 @@ MAX_HISTORY_MESSAGES = 20
 MAX_HISTORY_MESSAGE_CHARS = 4_000
 MAX_HISTORY_TOTAL_CHARS = 16_000
 MAX_DOMAIN_CATEGORY_CHARS = 100
+MAX_LLM_MODEL_NAME_CHARS = 120
+MAX_LLM_API_KEY_CHARS = 512
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class AgentLlmConfig(BaseModel):
+    """Optional request-scoped BYOK LLM configuration supplied by Backend."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["gemini", "deepseek", "openai"]
+    fallback_provider: Literal["gemini", "deepseek", "openai"] | None = None
+    model_name: str | None = Field(default=None, max_length=MAX_LLM_MODEL_NAME_CHARS)
+    fallback_model_name: str | None = Field(
+        default=None, max_length=MAX_LLM_MODEL_NAME_CHARS
+    )
+    api_key: SecretStr = Field(min_length=1, max_length=MAX_LLM_API_KEY_CHARS)
+
+    @field_validator("model_name", "fallback_model_name")
+    @classmethod
+    def validate_model_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _CONTROL_CHARS_RE.search(value):
+            raise ValueError("model_name must not contain control characters")
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key_non_blank(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("api_key must not be blank")
+        return value
 
 
 class AgentHistoryMessage(BaseModel):
@@ -260,6 +293,13 @@ class AgentChatRequest(BaseModel):
         default=None,
         max_length=MAX_DOMAIN_CATEGORY_CHARS,
         description="Optional Board domain category (e.g. SOFTWARE, MARKETING).",
+    )
+    llm_config: AgentLlmConfig | None = Field(
+        default=None,
+        description=(
+            "Optional workspace-scoped BYOK LLM credentials supplied by Backend. "
+            "Never cached globally or logged."
+        ),
     )
 
     @field_validator("question")
