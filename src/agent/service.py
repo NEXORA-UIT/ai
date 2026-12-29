@@ -860,6 +860,7 @@ def chat_with_agent(
             )
 
         active_model = model
+        active_session = None
         active_provider_name: str | None = None
         active_model_name: str = (
             os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
@@ -876,14 +877,13 @@ def chat_with_agent(
                     if has_proposal_tools
                     else (45.0 if has_extended_profile else 30.0)
                 )
-                active_model = SessionModel(
-                    create_llm_session(
-                        clock=clock,
-                        llm_config=llm_config,
-                        thinking_level=thinking_level,
-                        budget_seconds=budget_seconds,
-                    )
+                active_session = create_llm_session(
+                    clock=clock,
+                    llm_config=llm_config,
+                    thinking_level=thinking_level,
+                    budget_seconds=budget_seconds,
                 )
+                active_model = SessionModel(active_session)
             except LlmConfigurationError:
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
@@ -928,6 +928,8 @@ def chat_with_agent(
             on_event=_wrapped_on_event if on_event is not None else None,
             cancel_event=cancel_event,
         )
+        if active_session is not None and active_session.active_target is not None:
+            active_provider_name, active_model_name = active_session.active_target
         e2e_ms = (time.perf_counter() - turn_started) * 1000
         if on_event is not None:
             if result.status in _STREAM_ERROR_STATUSES:

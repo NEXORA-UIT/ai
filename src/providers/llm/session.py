@@ -1,6 +1,7 @@
-"""Gemini-only synchronous facade over cancellable request-local attempts."""
+"""Synchronous facade over cancellable request-local LLM attempts with failover."""
 
 import asyncio
+import logging
 import threading
 from collections.abc import Callable
 from threading import Lock
@@ -20,6 +21,8 @@ from src.providers.llm.contracts import (
     ProviderFactory,
 )
 
+logger = logging.getLogger("uvicorn.error")
+
 
 class RequestLlmSession:
     def __init__(
@@ -28,6 +31,8 @@ class RequestLlmSession:
         *,
         budget: LlmBudget,
         fallback_factory: ProviderFactory | None = None,
+        primary_target: tuple[str, str] | None = None,
+        fallback_target: tuple[str, str] | None = None,
     ) -> None:
         if factory is not None and not isinstance(factory, ProviderFactory):
             raise TypeError("Expected one provider factory or None")
@@ -37,11 +42,20 @@ class RequestLlmSession:
             raise TypeError("Expected one fallback provider factory or None")
         self._factory = factory
         self._fallback_factory = fallback_factory
-        self._budget = budget
+        self._primary_target = primary_target
+        self._fallback_target = fallback_target
         self._provider: AsyncLlmProvider | None = None
         self._fallback_provider: AsyncLlmProvider | None = None
+        self._pinned_fallback = False
+        self._last_target: tuple[str, str] | None = primary_target
+        self._budget = budget
         self._failed = False
         self._gate = Lock()
+
+    @property
+    def active_target(self) -> tuple[str, str] | None:
+        """Return (provider, model) that served the most recent successful call."""
+        return self._last_target
 
     def complete(self, request: LlmRequest) -> ModelReply:
         if not isinstance(request, LlmRequest):
@@ -125,15 +139,22 @@ class RequestLlmSession:
         if self._fallback_provider is None:
             try:
                 provider = self._fallback_factory.create()
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Failed to initialize fallback LLM provider (%s)",
+                    type(exc).__name__,
+                )
                 return None
             if not callable(getattr(provider, "generate", None)):
+                logger.warning("Fallback LLM provider does not expose generate()")
                 return None
             self._fallback_provider = provider
         return self._fallback_provider
 
     @staticmethod
     def _is_fallback_eligible(exc: BaseException) -> bool:
+        if isinstance(exc, (LlmBudgetExceeded, LlmCancelledError)):
+            return False
         if isinstance(exc, LlmHttpError):
             return exc.status_code == 429 or 500 <= exc.status_code <= 599
         return isinstance(exc, (LlmTransportError, TimeoutError))
@@ -169,11 +190,23 @@ class RequestLlmSession:
             raise LlmBudgetExceeded()
         started = self._budget.clock()
         try:
+            if self._pinned_fallback:
+                fallback = self._selected_fallback_provider()
+                if fallback is not None:
+                    reply = await self._complete_with_provider(
+                        fallback, request, allowance=allowance, started=started
+                    )
+                    if self._fallback_target is not None:
+                        self._last_target = self._fallback_target
+                    return reply
             provider = self._selected_provider()
             try:
-                return await self._complete_with_provider(
+                reply = await self._complete_with_provider(
                     provider, request, allowance=allowance, started=started
                 )
+                if self._primary_target is not None:
+                    self._last_target = self._primary_target
+                return reply
             except BaseException as primary_exc:
                 fallback = (
                     self._selected_fallback_provider()
@@ -182,9 +215,13 @@ class RequestLlmSession:
                 )
                 if fallback is None:
                     raise
-                return await self._complete_with_provider(
+                reply = await self._complete_with_provider(
                     fallback, request, allowance=allowance, started=started
                 )
+                self._pinned_fallback = True
+                if self._fallback_target is not None:
+                    self._last_target = self._fallback_target
+                return reply
         except LlmHttpError:
             if self._budget.clock() - started >= allowance:
                 raise LlmBudgetExceeded() from None
@@ -204,6 +241,7 @@ class RequestLlmSession:
         except Exception:
             raise LlmUnavailableError() from None
         finally:
+            await self._close_providers_safely()
             self._budget.charge(max(0.0, self._budget.clock() - started))
 
     async def _stream_with_provider(
@@ -291,9 +329,23 @@ class RequestLlmSession:
 
         wrapped_delta = _tracked_on_delta if on_delta is not None else None
         try:
+            if self._pinned_fallback:
+                fallback = self._selected_fallback_provider()
+                if fallback is not None:
+                    reply = await self._stream_with_provider(
+                        fallback,
+                        request,
+                        allowance=allowance,
+                        started=started,
+                        on_delta=on_delta,
+                        cancel_event=cancel_event,
+                    )
+                    if self._fallback_target is not None:
+                        self._last_target = self._fallback_target
+                    return reply
             provider = self._selected_provider()
             try:
-                return await self._stream_with_provider(
+                reply = await self._stream_with_provider(
                     provider,
                     request,
                     allowance=allowance,
@@ -301,7 +353,12 @@ class RequestLlmSession:
                     on_delta=wrapped_delta,
                     cancel_event=cancel_event,
                 )
+                if self._primary_target is not None:
+                    self._last_target = self._primary_target
+                return reply
             except BaseException as primary_exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LlmCancelledError() from None
                 fallback = (
                     self._selected_fallback_provider()
                     if not emitted_delta and self._is_fallback_eligible(primary_exc)
@@ -309,7 +366,7 @@ class RequestLlmSession:
                 )
                 if fallback is None:
                     raise
-                return await self._stream_with_provider(
+                reply = await self._stream_with_provider(
                     fallback,
                     request,
                     allowance=allowance,
@@ -317,6 +374,10 @@ class RequestLlmSession:
                     on_delta=on_delta,
                     cancel_event=cancel_event,
                 )
+                self._pinned_fallback = True
+                if self._fallback_target is not None:
+                    self._last_target = self._fallback_target
+                return reply
         except LlmHttpError:
             if self._budget.clock() - started >= allowance:
                 raise LlmBudgetExceeded() from None
@@ -337,4 +398,16 @@ class RequestLlmSession:
         except Exception:
             raise LlmUnavailableError() from None
         finally:
+            await self._close_providers_safely()
             self._budget.charge(max(0.0, self._budget.clock() - started))
+
+    async def _close_providers_safely(self) -> None:
+        # Each complete/complete_stream call runs inside its own asyncio.run() loop;
+        # closing here prevents socket leaks and cross-loop "Event loop is closed".
+        for p in (self._provider, self._fallback_provider):
+            close_fn = getattr(p, "aclose", None)
+            if callable(close_fn):
+                try:
+                    await close_fn()
+                except Exception:
+                    pass

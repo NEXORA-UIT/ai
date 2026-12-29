@@ -310,14 +310,23 @@ async def agent_board_chat_stream(
 
     async def _wait_for_disconnect() -> None:
         try:
+            empty_body_seen = False
             while True:
+                if empty_body_seen:
+                    await asyncio.sleep(0.1)
+                    if await http_request.is_disconnected():
+                        return
+                    continue
                 message = await http_request.receive()
-                if message.get("type") == "http.disconnect":
+                msg_type = message.get("type")
+                if msg_type == "http.disconnect":
                     return
-                if await http_request.is_disconnected():
-                    return
-                if not message.get("more_body", False):
-                    await asyncio.Future()
+                if msg_type == "http.request" and not message.get("more_body", False):
+                    # Some ASGI wrappers (e.g. BaseHTTPMiddleware/TestClient) replay an
+                    # empty http.request with more_body=False instead of blocking on
+                    # http.disconnect; fall back to light disconnect checks instead of
+                    # hanging forever.
+                    empty_body_seen = True
         except asyncio.CancelledError:
             return
         except Exception:

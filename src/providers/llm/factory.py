@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -24,9 +25,11 @@ from src.providers.openai_compat.client import (
 )
 from src.providers.openai_compat.client import (
     OpenAiCompatibleLlmProvider,
+    normalize_openai_compat_model,
 )
 
 SUPPORTED_BYOK_PROVIDERS = ("gemini", "deepseek", "openai")
+logger = logging.getLogger("uvicorn.error")
 
 
 class UnsupportedByokProviderError(ValueError):
@@ -58,7 +61,8 @@ def _normalize_provider_model(provider: str, model_name: str | None) -> str:
             if not model_name
             else normalize_gemini_model(model_name)
         )
-    return (model_name or "").strip() or OPENAI_COMPAT_DEFAULT_MODELS[provider]
+    raw = (model_name or "").strip() or OPENAI_COMPAT_DEFAULT_MODELS[provider]
+    return normalize_openai_compat_model(provider, raw)
 
 
 def resolve_llm_target(
@@ -127,20 +131,34 @@ def create_llm_session(
     budget_seconds: float = 30.0,
 ) -> RequestLlmSession:
     fallback_factory: ProviderFactory | None = None
+    primary_target: tuple[str, str] | None = None
+    fallback_target: tuple[str, str] | None = None
     if provider is not None:
         factory = ProviderFactory("gemini", lambda: provider)
     else:
         provider_name, model, key = resolve_llm_target(llm_config)
+        primary_target = (provider_name, model)
         factory = _build_provider_factory(
             provider_name, model, key, thinking_level=thinking_level
         )
         if llm_config is not None and llm_config.fallback_provider:
             fb_provider = llm_config.fallback_provider.strip().lower()
             fb_key = (llm_config.fallback_api_key or "").strip()
-            if fb_provider in SUPPORTED_BYOK_PROVIDERS and fb_key:
+            if fb_provider not in SUPPORTED_BYOK_PROVIDERS:
+                logger.warning(
+                    "Ignoring unsupported fallback BYOK provider '%s'", fb_provider
+                )
+            elif not fb_key:
+                logger.warning(
+                    "Skipping fallback BYOK provider '%s' "
+                    "because fallback_api_key is missing",
+                    fb_provider,
+                )
+            else:
                 fb_model = _normalize_provider_model(
                     fb_provider, llm_config.fallback_model_name
                 )
+                fallback_target = (fb_provider, fb_model)
                 fallback_factory = _build_provider_factory(
                     fb_provider, fb_model, fb_key, thinking_level=thinking_level
                 )
@@ -148,4 +166,6 @@ def create_llm_session(
         factory,
         budget=LlmBudget(max_seconds=budget_seconds, clock=clock),
         fallback_factory=fallback_factory,
+        primary_target=primary_target,
+        fallback_target=fallback_target,
     )

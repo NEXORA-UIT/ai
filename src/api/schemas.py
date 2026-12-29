@@ -242,9 +242,11 @@ class AgentLlmConfig(BaseModel):
         cleaned = value.strip()
         return cleaned if cleaned else None
 
-    @field_validator("api_key")
+    @field_validator("api_key", "fallback_api_key")
     @classmethod
-    def validate_api_key_non_blank(cls, value: SecretStr) -> SecretStr:
+    def validate_api_key_non_blank(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
         if not value.get_secret_value().strip():
             raise ValueError("api_key must not be blank")
         return value

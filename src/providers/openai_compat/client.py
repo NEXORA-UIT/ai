@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
@@ -35,6 +36,20 @@ DEFAULT_MODELS: dict[str, str] = {
     "openai": "gpt-4o-mini",
     "deepseek": "deepseek-chat",
 }
+
+_REASONING_MODEL_RE = re.compile(r"^(?:o1|o3|o4)(?:$|[-_])", re.IGNORECASE)
+_VALID_COMPAT_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_VALID_STREAM_FINISH_REASONS = frozenset({"stop", "tool_calls"})
+
+
+def normalize_openai_compat_model(provider: str, model: object) -> str:
+    """Validate OpenAI/DeepSeek model identifiers."""
+    if not isinstance(model, str):
+        raise LlmConfigurationError("invalid_provider_config")
+    normalized = model.strip()
+    if not _VALID_COMPAT_MODEL_RE.fullmatch(normalized):
+        raise LlmConfigurationError("invalid_provider_config")
+    return normalized
 
 
 def _to_openai_messages(messages: tuple[Message, ...]) -> list[dict[str, Any]]:
@@ -92,18 +107,36 @@ def _extract_openai_usage(usage_obj: Any) -> UsageMetrics | None:
     prompt = usage_obj.get("prompt_tokens")
     completion = usage_obj.get("completion_tokens")
     total = usage_obj.get("total_tokens")
-    if not isinstance(prompt, int) and not isinstance(completion, int):
+    has_prompt = type(prompt) is int
+    has_completion = type(completion) is int
+    if not has_prompt and not has_completion:
         return None
-    p = max(0, int(prompt or 0))
-    c = max(0, int(completion or 0))
-    t = max(0, int(total)) if isinstance(total, int) else p + c
+    p = max(0, prompt) if has_prompt else 0
+    c = max(0, completion) if has_completion else 0
+    details = usage_obj.get("completion_tokens_details")
+    raw_reasoning = (
+        details.get("reasoning_tokens") if isinstance(details, dict) else None
+    )
+    reasoning = max(0, raw_reasoning) if type(raw_reasoning) is int else 0
+    t = max(0, total) if type(total) is int else p + c
     return UsageMetrics(
         prompt_tokens=p,
         completion_tokens=c,
         total_tokens=t,
-        thoughts_tokens=0,
+        thoughts_tokens=reasoning,
         is_estimated=False,
     )
+
+
+def _map_stream_error(error_obj: Any) -> Exception:
+    if isinstance(error_obj, dict):
+        code = str(error_obj.get("code") or "").lower()
+        err_type = str(error_obj.get("type") or "").lower()
+        if "rate_limit" in code or "rate_limit" in err_type or code == "429":
+            return LlmHttpError(429)
+        if "overloaded" in code or "server_error" in err_type or code == "503":
+            return LlmHttpError(503)
+    return LlmProtocolError()
 
 
 class OpenAiCompatibleLlmProvider:
@@ -125,7 +158,8 @@ class OpenAiCompatibleLlmProvider:
         self._provider = normalized_provider
         self._base_url = OPENAI_COMPAT_BASE_URLS[normalized_provider]
         self._api_key = api_key.strip()
-        self._model = (model or "").strip() or DEFAULT_MODELS[normalized_provider]
+        raw_model = (model or "").strip() or DEFAULT_MODELS[normalized_provider]
+        self._model = normalize_openai_compat_model(normalized_provider, raw_model)
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
@@ -138,26 +172,48 @@ class OpenAiCompatibleLlmProvider:
             and self._client_loop is loop
         ):
             return self._client
-        if self._client is not None and not self._client.is_closed:
+        if (
+            self._client is not None
+            and not self._client.is_closed
+            and self._client_loop is not None
+            and not self._client_loop.is_closed()
+        ):
             try:
                 await self._client.aclose()
             except Exception:
                 pass
-        self._client = httpx.AsyncClient(transport=self._transport)
+        self._client = httpx.AsyncClient(
+            transport=self._transport, follow_redirects=False
+        )
         self._client_loop = loop
         return self._client
 
     async def aclose(self) -> None:
-        if self._client is not None and not self._client.is_closed:
+        if (
+            self._client is not None
+            and not self._client.is_closed
+            and (self._client_loop is None or not self._client_loop.is_closed())
+        ):
             await self._client.aclose()
         self._client = None
         self._client_loop = None
 
+    def _uses_max_completion_tokens(self) -> bool:
+        return self._provider == "openai" and bool(
+            _REASONING_MODEL_RE.match(self._model)
+        )
+
     def _build_payload(self, request: LlmRequest, *, stream: bool) -> dict[str, Any]:
+        token_limit = 2048 if request.kind == "rag" else 4096
+        token_key = (
+            "max_completion_tokens"
+            if self._uses_max_completion_tokens()
+            else "max_tokens"
+        )
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": _to_openai_messages(request.messages),
-            "max_tokens": 2048 if request.kind == "rag" else 4096,
+            token_key: token_limit,
             "stream": stream,
         }
         if stream:
@@ -215,6 +271,11 @@ class OpenAiCompatibleLlmProvider:
             finish_reason = choice.get("finish_reason")
             if finish_reason == "length":
                 raise ModelIncompleteError("provider_incomplete")
+            if (
+                finish_reason is not None
+                and finish_reason not in _VALID_STREAM_FINISH_REASONS
+            ):
+                raise LlmProtocolError()
             message = choice.get("message") or {}
             text = message.get("content") or ""
             calls: list[ToolCall] = []
@@ -288,6 +349,10 @@ class OpenAiCompatibleLlmProvider:
                         if data_str == "[DONE]":
                             break
                         chunk = json.loads(data_str)
+                        if not isinstance(chunk, dict):
+                            raise LlmProtocolError()
+                        if "error" in chunk and chunk["error"] is not None:
+                            raise _map_stream_error(chunk["error"])
                         chunk_usage = _extract_openai_usage(chunk.get("usage"))
                         if chunk_usage is not None:
                             usage = chunk_usage
@@ -304,9 +369,13 @@ class OpenAiCompatibleLlmProvider:
                             if on_delta is not None:
                                 on_delta(content_piece)
                         for tc_delta in delta.get("tool_calls") or []:
-                            idx = int(tc_delta.get("index", 0))
+                            if not isinstance(tc_delta, dict):
+                                raise LlmProtocolError()
+                            raw_idx = tc_delta.get("index")
+                            if type(raw_idx) is not int or raw_idx < 0:
+                                raise LlmProtocolError()
                             buf = tool_call_buffers.setdefault(
-                                idx, {"id": "", "name": "", "arguments": ""}
+                                raw_idx, {"id": "", "name": "", "arguments": ""}
                             )
                             if tc_delta.get("id"):
                                 buf["id"] = str(tc_delta["id"])
@@ -326,6 +395,8 @@ class OpenAiCompatibleLlmProvider:
 
         if finish_reason == "length":
             raise ModelIncompleteError("provider_incomplete")
+        if finish_reason not in _VALID_STREAM_FINISH_REASONS:
+            raise LlmProtocolError()
 
         calls: list[ToolCall] = []
         for idx in sorted(tool_call_buffers):
