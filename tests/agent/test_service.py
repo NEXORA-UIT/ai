@@ -351,7 +351,11 @@ def test_chat_with_agent_github_active_registers_tools_and_uses_github_profile(
     assert lim.max_context_chars == 24_000
 
     # Also verify create_llm_session receives low / 45.0 when model is not injected.
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-fake")
+
     class BrokenSession:
+        active_target = None
+
         def complete(self, req):
             return ModelReply(text="stop")
 
@@ -367,6 +371,47 @@ def test_chat_with_agent_github_active_registers_tools_and_uses_github_profile(
     )
     assert session_kwargs["thinking_level"] == "low"
     assert session_kwargs["budget_seconds"] == 45.0
+
+    # Also verify concrete active_target after failover reports serving provider/model.
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class TwoStepFallbackSession:
+        active_target = ("deepseek", "deepseek-chat")
+
+        def __init__(self):
+            self.step = 0
+
+        def complete(self, req):
+            self.step += 1
+            if self.step == 1:
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall("c-fb", "github_read_file", '{"path":"src/main.py"}'),
+                    )
+                )
+            return ModelReply(text="Fallback answered [G1].")
+
+        def complete_stream(self, req, *, on_delta=None, cancel_event=None):
+            reply = self.complete(req)
+            if reply.text and on_delta is not None:
+                on_delta(reply.text)
+            return reply
+
+    monkeypatch.setattr(
+        "src.agent.service.create_llm_session",
+        lambda *, clock=None, **kw: TwoStepFallbackSession(),
+    )
+    chat_with_agent(
+        "Check repo status",
+        BOARD_ID,
+        retriever=FakeRetriever([]),
+        github_provider=FakeGitHub(),
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    done_events = [payload for name, payload in events if name == "done"]
+    assert len(done_events) == 1
+    assert done_events[0]["provider"] == "deepseek"
+    assert done_events[0]["model"] == "deepseek-chat"
 
 
 def test_discovery_scope_error_degrades_on_auto_and_raises_when_explicit() -> None:

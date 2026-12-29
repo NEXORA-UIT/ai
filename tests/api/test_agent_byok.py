@@ -208,3 +208,126 @@ def test_chat_endpoint_returns_422_for_unsupported_byok_provider_without_leaking
     )
     assert res.status_code == 422
     assert SECRET_KEY not in res.text
+
+
+def test_stream_disconnect_event_driven_and_replay_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import asyncio
+    import threading
+    import time
+
+    from starlette.requests import Request
+
+    from src.api.agent import agent_board_chat_stream
+    from src.api.schemas import AgentChatRequest
+
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+
+    def _run_case(mode: str) -> tuple[bool, int, int, bool]:
+        cancel_seen = threading.Event()
+        is_disconnected_calls = 0
+        receive_calls = 0
+
+        def fake_stream(question, board_id, *, on_event, cancel_event, **kwargs):
+            on_event("start", {"request_id": "req-d", "board_id": str(board_id)})
+            if mode == "normal":
+                on_event("done", {"request_id": "req-d", "status": "answered"})
+                return RunResult("req-d", "answered", "answered", "ok")
+            if cancel_event.wait(timeout=2.0):
+                cancel_seen.set()
+            return RunResult("req-d", "cancelled", "cancelled")
+
+        monkeypatch.setattr("src.api.agent.stream_chat_with_agent", fake_stream)
+
+        async def _drive() -> tuple[bool, int, int, bool]:
+            nonlocal is_disconnected_calls, receive_calls
+            disc_event = asyncio.Event()
+
+            async def receive():
+                nonlocal receive_calls
+                receive_calls += 1
+                if mode == "standard":
+                    if receive_calls == 1:
+                        return {
+                            "type": "http.request",
+                            "body": b"",
+                            "more_body": False,
+                        }
+                    await disc_event.wait()
+                    return {"type": "http.disconnect"}
+                if mode == "replay":
+                    if receive_calls <= 3:
+                        return {
+                            "type": "http.request",
+                            "body": b"",
+                            "more_body": False,
+                        }
+                    return {"type": "http.disconnect"}
+                # normal exit: block forever until cancelled
+                await asyncio.Event().wait()
+                return {"type": "http.disconnect"}
+
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/agent/chat/stream",
+                "headers": [],
+                "query_string": b"",
+            }
+            req = Request(scope, receive)
+            orig_is_disconnected = req.is_disconnected
+
+            async def spy_is_disconnected():
+                nonlocal is_disconnected_calls
+                is_disconnected_calls += 1
+                return await orig_is_disconnected()
+
+            req.is_disconnected = spy_is_disconnected  # type: ignore[method-assign]
+            payload = AgentChatRequest(question="hi", board_id=uuid4())
+            resp = await agent_board_chat_stream(payload, req)
+
+            chunks: list[str] = []
+
+            async def consume():
+                async for chunk in resp.body_iterator:
+                    chunks.append(chunk if isinstance(chunk, str) else chunk.decode())
+
+            consumer = asyncio.create_task(consume())
+            if mode == "standard":
+                await asyncio.sleep(0.08)
+                assert receive_calls == 2
+                disc_event.set()
+            elif mode == "replay":
+                t0 = time.monotonic()
+                await consumer
+                assert time.monotonic() - t0 >= 0.09
+            else:
+                await consumer
+            if not consumer.done():
+                await asyncio.wait_for(consumer, timeout=2.0)
+            return (
+                cancel_seen.wait(timeout=1.0) if mode != "normal" else False,
+                is_disconnected_calls,
+                receive_calls,
+                len(chunks) > 0,
+            )
+
+        return asyncio.run(_drive())
+
+    cancelled, is_disc, rec_calls, got_chunks = _run_case("standard")
+    assert cancelled is True
+    assert is_disc == 0
+    assert rec_calls == 2
+    assert got_chunks is True
+
+    cancelled_r, is_disc_r, rec_calls_r, _ = _run_case("replay")
+    assert cancelled_r is True
+    assert is_disc_r == 0
+    assert rec_calls_r == 4
+
+    _, is_disc_n, _, got_chunks_n = _run_case("normal")
+    assert is_disc_n == 0
+    assert got_chunks_n is True
