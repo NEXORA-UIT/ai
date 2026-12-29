@@ -396,3 +396,122 @@ def test_stream_asgi_response_has_single_receive_reader_and_cancels_worker(
     assert reader_count == 1
     assert cancelled is True
     assert got_start is True
+
+
+def test_stream_asgi_2_3_disconnect_mid_send_cancels_worker_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import asyncio
+    import threading
+
+    from starlette.requests import Request
+
+    from src.api.agent import agent_board_chat_stream
+    from src.api.schemas import AgentChatRequest
+
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    cancel_seen = threading.Event()
+
+    def fake_stream(question, board_id, *, on_event, cancel_event, **kwargs):
+        on_event("start", {"request_id": "req-mid", "board_id": str(board_id)})
+        if cancel_event.wait(timeout=2.0):
+            cancel_seen.set()
+        return RunResult("req-mid", "cancelled", "cancelled")
+
+    monkeypatch.setattr("src.api.agent.stream_chat_with_agent", fake_stream)
+
+    async def _drive() -> tuple[int, bool]:
+        reader_tasks: set[asyncio.Task[object] | None] = set()
+        sending_body = asyncio.Event()
+
+        async def receive():
+            reader_tasks.add(asyncio.current_task())
+            await sending_body.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            if message.get("type") == "http.response.body":
+                sending_body.set()
+                await asyncio.Event().wait()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "method": "POST",
+            "path": "/v1/agent/chat/stream",
+            "headers": [],
+            "query_string": b"",
+        }
+        req = Request(scope, receive)
+        payload = AgentChatRequest(question="hi", board_id=uuid4())
+        resp = await agent_board_chat_stream(payload, req)
+
+        # Keep resp referenced and check cancel_seen BEFORE any manual aclose().
+        await asyncio.wait_for(resp(scope, receive, send), timeout=2.0)
+        cancelled = await asyncio.to_thread(cancel_seen.wait, 0.2)
+        assert resp is not None
+        return (len(reader_tasks), cancelled)
+
+    reader_count, cancelled = asyncio.run(_drive())
+    assert reader_count == 1
+    assert cancelled is True
+
+
+def test_stream_asgi_2_4_send_oserror_cancels_worker(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import asyncio
+    import threading
+
+    from starlette.requests import ClientDisconnect, Request
+
+    from src.api.agent import agent_board_chat_stream
+    from src.api.schemas import AgentChatRequest
+
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    cancel_seen = threading.Event()
+
+    def fake_stream(question, board_id, *, on_event, cancel_event, **kwargs):
+        on_event("start", {"request_id": "req-err", "board_id": str(board_id)})
+        if cancel_event.wait(timeout=2.0):
+            cancel_seen.set()
+        return RunResult("req-err", "cancelled", "cancelled")
+
+    monkeypatch.setattr("src.api.agent.stream_chat_with_agent", fake_stream)
+
+    async def _drive() -> tuple[int, bool]:
+        reader_tasks: set[asyncio.Task[object] | None] = set()
+
+        async def receive():
+            reader_tasks.add(asyncio.current_task())
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            if message.get("type") == "http.response.body":
+                raise OSError("broken pipe")
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "method": "POST",
+            "path": "/v1/agent/chat/stream",
+            "headers": [],
+            "query_string": b"",
+        }
+        req = Request(scope, receive)
+        payload = AgentChatRequest(question="hi", board_id=uuid4())
+        resp = await agent_board_chat_stream(payload, req)
+
+        with pytest.raises((ClientDisconnect, OSError)):
+            await asyncio.wait_for(resp(scope, receive, send), timeout=2.0)
+        cancelled = await asyncio.to_thread(cancel_seen.wait, 0.2)
+        return (len(reader_tasks), cancelled)
+
+    reader_count, cancelled = asyncio.run(_drive())
+    assert reader_count <= 1
+    assert cancelled is True

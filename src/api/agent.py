@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
@@ -43,6 +44,33 @@ from src.providers.llm.factory import (
 )
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
+
+
+class _CancellableStreamingResponse(StreamingResponse):
+    """StreamingResponse that cancels the worker and closes the iterator on exit."""
+
+    def __init__(
+        self,
+        content,
+        *,
+        cancel_event: threading.Event,
+        **kwargs,
+    ) -> None:
+        super().__init__(content, **kwargs)
+        self._cancel_event = cancel_event
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._cancel_event.set()
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if callable(aclose):
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await aclose()
+                    except Exception:
+                        pass
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -376,10 +404,12 @@ async def agent_board_chat_stream(
                 disconnect_task.cancel()
                 pending.append(disconnect_task)
             if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(*pending, return_exceptions=True)
 
-    return StreamingResponse(
+    return _CancellableStreamingResponse(
         _event_generator(),
+        cancel_event=cancel_event,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
