@@ -7,7 +7,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from src.documents.status import DocumentStatus
 from src.retrieval.config import (
@@ -347,6 +354,16 @@ class AgentProposedAction(BaseModel):
     targetSnapshotsJson: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AgentUsageMetrics(BaseModel):
+    """Token usage metrics returned by the LLM provider."""
+
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    thoughts_tokens: int = Field(default=0, ge=0)
+    is_estimated: bool = False
+
+
 class AgentChatResponse(BaseModel):
     """Agent response with grounded answer, execution status, and verified citations."""
 
@@ -360,3 +377,4 @@ class AgentChatResponse(BaseModel):
     referenced_cards: list[AgentCardReference] = Field(default_factory=list)
     github_references: list[AgentGitHubReference] = Field(default_factory=list)
     proposed_actions: list[AgentProposedAction] = Field(default_factory=list)
+    usage: AgentUsageMetrics | None = None

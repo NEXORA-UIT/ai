@@ -729,6 +729,14 @@ def serialize_run_result_payload(
         payload["provider"] = provider
     if model is not None:
         payload["model"] = model
+    if result.usage is not None:
+        payload["usage"] = {
+            "prompt_tokens": result.usage.prompt_tokens,
+            "completion_tokens": result.usage.completion_tokens,
+            "total_tokens": result.usage.total_tokens,
+            "thoughts_tokens": result.usage.thoughts_tokens,
+            "is_estimated": result.usage.is_estimated,
+        }
     return payload
 
 

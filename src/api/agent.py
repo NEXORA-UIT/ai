@@ -31,6 +31,7 @@ from src.api.schemas import (
     AgentCitation,
     AgentGitHubReference,
     AgentProposedAction,
+    AgentUsageMetrics,
 )
 from src.api.security import require_service_key
 from src.persistence.board_index import BoardIndexError, board_kb_session
@@ -187,6 +188,17 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
             AgentProposedAction(**action.to_dict())
             for action in result.proposed_actions
         ],
+        usage=(
+            AgentUsageMetrics(
+                prompt_tokens=result.usage.prompt_tokens,
+                completion_tokens=result.usage.completion_tokens,
+                total_tokens=result.usage.total_tokens,
+                thoughts_tokens=result.usage.thoughts_tokens,
+                is_estimated=result.usage.is_estimated,
+            )
+            if result.usage is not None
+            else None
+        ),
     )
 
 

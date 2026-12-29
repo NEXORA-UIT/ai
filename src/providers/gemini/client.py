@@ -12,7 +12,13 @@ from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
-from src.agent.runner import Message, ModelIncompleteError, ModelReply, ToolCall
+from src.agent.runner import (
+    Message,
+    ModelIncompleteError,
+    ModelReply,
+    ToolCall,
+    UsageMetrics,
+)
 from src.providers.gemini.diagnostics import GeminiAttemptDiagnostics
 from src.providers.llm.contracts import (
     LlmConfigurationError,
@@ -117,6 +123,35 @@ def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
     return contents, "\n\n".join(instructions)
 
 
+def _extract_usage_metadata(obj) -> UsageMetrics | None:
+    meta = getattr(obj, "usage_metadata", None)
+    if meta is None:
+        return None
+    prompt = getattr(meta, "prompt_token_count", None)
+    completion = getattr(meta, "candidates_token_count", None)
+    total = getattr(meta, "total_token_count", None)
+    thoughts = getattr(meta, "thoughts_token_count", None)
+    has_prompt = type(prompt) is int
+    has_completion = type(completion) is int
+    if not has_prompt and not has_completion:
+        return None
+    prompt_val = max(0, prompt) if has_prompt else 0
+    completion_val = max(0, completion) if has_completion else 0
+    thoughts_val = max(0, thoughts) if type(thoughts) is int else 0
+    total_val = (
+        max(0, total)
+        if type(total) is int
+        else prompt_val + completion_val + thoughts_val
+    )
+    return UsageMetrics(
+        prompt_tokens=prompt_val,
+        completion_tokens=completion_val,
+        total_tokens=total_val,
+        thoughts_tokens=thoughts_val,
+        is_estimated=False,
+    )
+
+
 def _reply(response: types.GenerateContentResponse, *, kind: str) -> ModelReply:
     candidates = response.candidates or []
     if len(candidates) != 1:
@@ -166,6 +201,7 @@ def _reply(response: types.GenerateContentResponse, *, kind: str) -> ModelReply:
                 "content": content.model_dump(mode="json", exclude_none=True),
             },
         ),
+        usage=_extract_usage_metadata(response),
     )
 
 
@@ -346,6 +382,7 @@ class GeminiLlmProvider:
             texts: list[str] = []
             calls: list[ToolCall] = []
             finish_reason = None
+            stream_usage: UsageMetrics | None = None
             with diagnostic.phase("generate"):
                 stream = await client.aio.models.generate_content_stream(
                     model=self._model,
@@ -353,6 +390,9 @@ class GeminiLlmProvider:
                     config=config,
                 )
                 async for chunk in stream:
+                    chunk_usage = _extract_usage_metadata(chunk)
+                    if chunk_usage is not None:
+                        stream_usage = chunk_usage
                     candidates = chunk.candidates or []
                     if len(candidates) > 1:
                         raise LlmProtocolError()
@@ -413,6 +453,7 @@ class GeminiLlmProvider:
                             ),
                         },
                     ),
+                    usage=stream_usage,
                 )
         except errors.APIError as exc:
             if isinstance(exc.code, int) and 100 <= exc.code <= 599:
