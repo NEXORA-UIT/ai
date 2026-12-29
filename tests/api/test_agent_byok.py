@@ -272,6 +272,7 @@ def test_stream_disconnect_event_driven_and_replay_backoff(
 
             scope = {
                 "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.4"},
                 "method": "POST",
                 "path": "/v1/agent/chat/stream",
                 "headers": [],
@@ -331,3 +332,67 @@ def test_stream_disconnect_event_driven_and_replay_backoff(
     _, is_disc_n, _, got_chunks_n = _run_case("normal")
     assert is_disc_n == 0
     assert got_chunks_n is True
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+def test_stream_asgi_response_has_single_receive_reader_and_cancels_worker(
+    monkeypatch: pytest.MonkeyPatch, spec_version: str
+):
+    import asyncio
+    import threading
+
+    from starlette.requests import Request
+
+    from src.api.agent import agent_board_chat_stream
+    from src.api.schemas import AgentChatRequest
+
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    cancel_seen = threading.Event()
+
+    def fake_stream(question, board_id, *, on_event, cancel_event, **kwargs):
+        on_event("start", {"request_id": "req-asgi", "board_id": str(board_id)})
+        if cancel_event.wait(timeout=2.0):
+            cancel_seen.set()
+        return RunResult("req-asgi", "cancelled", "cancelled")
+
+    monkeypatch.setattr("src.api.agent.stream_chat_with_agent", fake_stream)
+
+    async def _drive() -> tuple[int, bool, bool]:
+        reader_tasks: set[asyncio.Task[object] | None] = set()
+        disc_event = asyncio.Event()
+        sent_start = False
+
+        async def receive():
+            reader_tasks.add(asyncio.current_task())
+            await disc_event.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            nonlocal sent_start
+            if message.get("type") == "http.response.start":
+                sent_start = True
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": spec_version},
+            "method": "POST",
+            "path": "/v1/agent/chat/stream",
+            "headers": [],
+            "query_string": b"",
+        }
+        req = Request(scope, receive)
+        payload = AgentChatRequest(question="hi", board_id=uuid4())
+        resp = await agent_board_chat_stream(payload, req)
+
+        response_task = asyncio.create_task(resp(scope, receive, send))
+        await asyncio.sleep(0.08)
+        disc_event.set()
+        await asyncio.wait_for(response_task, timeout=2.0)
+        return (len(reader_tasks), cancel_seen.wait(timeout=1.0), sent_start)
+
+    reader_count, cancelled, got_start = asyncio.run(_drive())
+    assert reader_count == 1
+    assert cancelled is True
+    assert got_start is True

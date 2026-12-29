@@ -308,6 +308,18 @@ async def agent_board_chat_stream(
         cancel_event.set()
         _raise_agent_http_error(startup_error)
 
+    def _parse_asgi_spec_version() -> tuple[int, ...]:
+        raw = http_request.scope.get("asgi", {}).get("spec_version", "2.0")
+        try:
+            return tuple(int(part) for part in str(raw).split("."))
+        except ValueError:
+            return (2, 0)
+
+    # On ASGI < 2.4 (e.g. 2.3), Starlette's StreamingResponse.__call__ already
+    # runs listen_for_disconnect(receive). Only own receive here on ASGI >= 2.4
+    # so there is always a single reader task per response lifecycle.
+    own_receive = _parse_asgi_spec_version() >= (2, 4)
+
     async def _wait_for_disconnect() -> None:
         try:
             empty_body_replays = 0
@@ -331,35 +343,40 @@ async def agent_board_chat_stream(
             return
 
     async def _event_generator():
-        disconnect_task = asyncio.create_task(_wait_for_disconnect())
+        disconnect_task: asyncio.Task[None] | None = (
+            asyncio.create_task(_wait_for_disconnect()) if own_receive else None
+        )
+        queue_task: asyncio.Task[tuple[str, dict[str, object]] | None] | None = None
         try:
             while True:
-                queue_task = asyncio.create_task(event_queue.get())
-                done, _ = await asyncio.wait(
-                    {queue_task, disconnect_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if disconnect_task in done:
-                    queue_task.cancel()
-                    try:
-                        await queue_task
-                    except asyncio.CancelledError:
-                        pass
-                    cancel_event.set()
-                    break
-                item = queue_task.result()
+                if disconnect_task is None:
+                    item = await event_queue.get()
+                else:
+                    queue_task = asyncio.create_task(event_queue.get())
+                    done, _ = await asyncio.wait(
+                        {queue_task, disconnect_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if disconnect_task in done:
+                        cancel_event.set()
+                        break
+                    item = queue_task.result()
+                    queue_task = None
                 if item is None:
                     break
                 event_name, payload = item
                 yield _format_sse(event_name, payload)
         finally:
             cancel_event.set()
-            if not disconnect_task.done():
+            pending: list[asyncio.Task[object]] = []
+            if queue_task is not None and not queue_task.done():
+                queue_task.cancel()
+                pending.append(queue_task)
+            if disconnect_task is not None and not disconnect_task.done():
                 disconnect_task.cancel()
-                try:
-                    await disconnect_task
-                except asyncio.CancelledError:
-                    pass
+                pending.append(disconnect_task)
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     return StreamingResponse(
         _event_generator(),
