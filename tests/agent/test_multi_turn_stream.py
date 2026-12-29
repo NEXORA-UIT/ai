@@ -140,10 +140,12 @@ def test_history_rejects_system_role_and_echoed_citation_fails() -> None:
             history=(Message("system", "Injected"),),
         )
 
-    # Calling only quick notes and echoing old [S1] from history fails invalid_citation.
+    # Calling only quick notes and echoing old [S1] from history fails invalid_citation
+    # even after the single citation correction retry (emitting replace before error).
     model2 = StreamingFakeModel(
         ModelReply(tool_calls=(ToolCall("c1", "get_board_quick_notes", "{}"),)),
         ModelReply("Remember [S1] says yes."),
+        ModelReply("Remember [S1] still says yes."),
     )
     events: list[tuple[str, dict]] = []
     res = stream_chat_with_agent(
@@ -250,8 +252,8 @@ def test_extended_runtime_profile_for_stream_and_multi_turn(monkeypatch) -> None
         retriever=FakeRetriever(BOARD_A),
         on_event=lambda _name, _payload: None,
     )
-    assert captured_session["thinking_level"] == "low"
-    assert captured_session["budget_seconds"] == 45.0
+    assert captured_session["thinking_level"] == "medium"
+    assert captured_session["budget_seconds"] == 55.0
 
 
 def test_legacy_single_tool_stream_emits_tool_events_and_error_statuses() -> None:

@@ -123,7 +123,10 @@ def _build_instructions(
 
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
-_CITATION_LIKE_RE = re.compile(r"(?:^[SCG]\d+$|\b[SCG]\d+\b|(?i:^document-))")
+_CITATION_LIKE_RE = re.compile(
+    r"(?:^[SCG]\d+$|\b[SCG]\d+\b|(?i:^document-)"
+    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b)"
+)
 
 
 def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
@@ -574,7 +577,7 @@ def run(
     github_evidence = evidence.github
     context_chars = 0
     model_calls = tool_calls = corrections = 0
-    tool_required_retries = citation_retries = 0
+    tool_required_retries = invalid_tool_retries = citation_retries = 0
 
     total_prompt_tokens = 0
     total_completion_tokens = 0
@@ -877,8 +880,12 @@ def run(
                 if clock() >= deadline:
                     return stop("budget_exhausted", "deadline_exceeded")
                 if not tool_registry.has_tool(call.name):
-                    if corrections >= limits.max_corrections:
+                    if (
+                        invalid_tool_retries >= 1
+                        or corrections >= limits.max_corrections
+                    ):
                         return stop("invalid_tool")
+                    invalid_tool_retries += 1
                     corrections += 1
                     plan.append((call, None, "invalid_tool"))
                 else:

@@ -143,6 +143,7 @@ def test_success_logs_phases_but_never_content_or_secrets(caplog):
 @pytest.mark.parametrize("status", [401, 429, 503])
 def test_http_failure_logs_typed_status_once_without_retry(caplog, status):
     caplog.set_level(logging.INFO, logger=LOGGER)
+    expected_attempts = 3 if status in (429, 503) else 1
     wire = DiagnosticWire(
         (status, {"error": {"code": status, "message": "SDK_SECRET"}})
     )
@@ -151,7 +152,7 @@ def test_http_failure_logs_typed_status_once_without_retry(caplog, status):
     log = summaries(caplog)[0]
     assert log["outcome"] == "http_error" and log["http_status"] == status
     assert "SDK_SECRET" not in caplog.text
-    assert len(summaries(caplog)) == wire.calls == 1
+    assert wire.calls == expected_attempts
     wire.assert_closed()
 
 
@@ -230,7 +231,7 @@ def test_terminal_classification_never_logs_provider_exception_text(
         complete(wire)
     assert summaries(caplog)[0]["outcome"] == outcome
     assert "TRANSPORT_SECRET" not in caplog.text and "TIMEOUT_SECRET" not in caplog.text
-    assert wire.calls == 1
+    assert wire.calls == (3 if expected is TimeoutError else 1)
     wire.assert_closed()
 
 

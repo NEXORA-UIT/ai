@@ -325,9 +325,10 @@ class DocumentStorage:
                             and generation_str != existing_generation
                         )
                         if gen_mismatch:
-                            allow_stale_reclaim = reclaim and (
-                                existing_status != DocumentStatus.PROCESSING
-                                or is_stale_processing
+                            allow_stale_reclaim = (
+                                reclaim
+                                and existing_status == DocumentStatus.PROCESSING
+                                and is_stale_processing
                             )
                             if not allow_stale_reclaim:
                                 raise ProcessingOwnershipLostError(

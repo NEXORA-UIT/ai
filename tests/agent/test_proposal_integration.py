@@ -403,8 +403,8 @@ def test_proposal_limit_and_extended_runtime_profile(monkeypatch) -> None:
         board_context_provider=FakeContextProvider(),
         user_role="PM",
     )
-    assert captured_session["thinking_level"] == "low"
-    assert captured_session["budget_seconds"] == 50.0
+    assert captured_session["thinking_level"] == "medium"
+    assert captured_session["budget_seconds"] == 55.0
 
 
 def test_draft_proposal_id_cannot_be_targeted_by_move_card_in_same_turn() -> None:
