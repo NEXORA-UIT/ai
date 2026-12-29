@@ -105,9 +105,7 @@ def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
                 raise LlmProtocolError()
             fr_part = types.Part(
                 function_response=types.FunctionResponse(
-                    id=native_ids.get(
-                        message.tool_call_id, message.tool_call_id
-                    ),
+                    id=native_ids.get(message.tool_call_id, message.tool_call_id),
                     name=name,
                     response={"result": message.content},
                 )
@@ -311,10 +309,7 @@ class GeminiLlmProvider:
         ):
             return self._cached_client, False
         if self._cached_client is not None:
-            if self._cached_loop is loop and not loop.is_closed():
-                await self.aclose()
-            else:
-                self._discard_stale_client()
+            await asyncio.to_thread(self._discard_stale_client)
         client = self._create_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )

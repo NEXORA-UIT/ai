@@ -4,6 +4,7 @@ import asyncio
 import math
 import os
 from collections.abc import Callable
+from threading import Event
 from time import monotonic
 from typing import Any
 
@@ -61,10 +62,17 @@ class GeminiEmbedder:
         self._closed = False
 
     def embed_texts(
-        self, texts: list[str], batch_size: int | None = None
+        self,
+        texts: list[str],
+        batch_size: int | None = None,
+        *,
+        cancel_event: Event | None = None,
+        deadline: float | None = None,
     ) -> list[list[float]]:
         """Embed document text in input order with one deadline per batch."""
-        return self._embed(texts, "RETRIEVAL_DOCUMENT", batch_size)
+        return self._embed(
+            texts, "RETRIEVAL_DOCUMENT", batch_size, cancel_event, deadline
+        )
 
     def embed_query(self, text: str) -> list[float]:
         """Use the query side of the same retrieval embedding contract."""
@@ -84,7 +92,12 @@ class GeminiEmbedder:
         self._closed = True
 
     def _embed(
-        self, texts: list[str], task: str, batch_size: int | None
+        self,
+        texts: list[str],
+        task: str,
+        batch_size: int | None,
+        cancel_event: Event | None = None,
+        deadline: float | None = None,
     ) -> list[list[float]]:
         if self._closed:
             raise InferenceError("Gemini embedding adapter is closed")
@@ -95,10 +108,20 @@ class GeminiEmbedder:
             raise ValueError("Embedding input must contain non-empty text")
         vectors: list[list[float]] = []
         for offset in range(0, len(texts), size):
-            vectors.extend(self._embed_batch(texts[offset : offset + size], task))
+            vectors.extend(
+                self._embed_batch(
+                    texts[offset : offset + size], task, cancel_event, deadline
+                )
+            )
         return vectors
 
-    def _embed_batch(self, texts: list[str], task: str) -> list[list[float]]:
+    def _embed_batch(
+        self,
+        texts: list[str],
+        task: str,
+        cancel_event: Event | None,
+        deadline: float | None,
+    ) -> list[list[float]]:
         """Sync facade: production callers execute in a worker thread or CLI."""
         try:
             asyncio.get_running_loop()
@@ -107,19 +130,31 @@ class GeminiEmbedder:
         else:
             raise InferenceError("Run synchronous embedding outside the event loop")
         try:
-            return asyncio.run(self._bounded_batch(texts, task))
+            return asyncio.run(self._bounded_batch(texts, task, cancel_event, deadline))
         except TimeoutError:
             raise InferenceError("Gemini embedding deadline exceeded") from None
 
-    async def _bounded_batch(self, texts: list[str], task: str) -> list[list[float]]:
-        async with asyncio.timeout(GEMINI_BATCH_DEADLINE_SECONDS):
-            return await self._embed_batch_async(texts, task)
+    async def _bounded_batch(
+        self,
+        texts: list[str],
+        task: str,
+        cancel_event: Event | None,
+        deadline: float | None,
+    ) -> list[list[float]]:
+        batch_deadline = self._clock() + GEMINI_BATCH_DEADLINE_SECONDS
+        if deadline is not None:
+            batch_deadline = min(batch_deadline, deadline)
+        async with asyncio.timeout(max(0, batch_deadline - self._clock())):
+            return await self._embed_batch_async(
+                texts, task, cancel_event, batch_deadline
+            )
 
     async def _embed_batch_async(
-        self, texts: list[str], task: str
+        self, texts: list[str], task: str, cancel_event: Event | None, deadline: float
     ) -> list[list[float]]:
-        deadline = self._clock() + GEMINI_BATCH_DEADLINE_SECONDS
         for attempt in range(GEMINI_MAX_ATTEMPTS):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InferenceError("Gemini embedding cancelled")
             remaining = deadline - self._clock()
             if remaining <= 0:
                 raise InferenceError("Gemini embedding batch deadline exceeded")

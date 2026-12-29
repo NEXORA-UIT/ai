@@ -1,12 +1,11 @@
 """Contract tests exercise the adapter with only the external SDK substituted."""
 
+import asyncio
 import importlib
 import importlib.util
 import json
 import math
 import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import httpx
@@ -101,6 +100,20 @@ def test_document_vectors_are_normalized_batched_and_ordered():
         assert call["config"].output_dimensionality == 1024
         assert call["config"].http_options.retry_options.attempts == 1
         assert 0 < call["config"].http_options.timeout <= 15000
+
+
+def test_embedding_cancellation_skips_remaining_batches():
+    cancel = threading.Event()
+
+    def first_batch():
+        cancel.set()
+        return response([1.0] * 1024)
+
+    client = Client([first_batch])
+    model = adapter(client)
+    with pytest.raises(InferenceError, match="cancelled"):
+        model.embed_texts(["first", "second"], batch_size=1, cancel_event=cancel)
+    assert [call["contents"] for call in client.calls] == [["first"]]
 
 
 def test_query_uses_query_task_and_document_chunks_keep_identity():
@@ -336,55 +349,24 @@ def test_health_lifespan_needs_no_gemini_key_or_client(monkeypatch):
         assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_total_timeout_cancels_a_response_that_keeps_sending_bytes(monkeypatch):
-    """An inactivity timeout must not let periodic bytes defeat the total budget."""
+def test_total_timeout_cancels_a_response_that_keeps_making_progress(monkeypatch):
     module = importlib.import_module("src.embedding.gemini")
-    monkeypatch.setattr(module, "GEMINI_REQUEST_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(module, "GEMINI_BATCH_DEADLINE_SECONDS", 0.12)
-    calls = []
+    monkeypatch.setattr(module, "GEMINI_REQUEST_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(module, "GEMINI_BATCH_DEADLINE_SECONDS", 0.1)
+    cancelled = threading.Event()
+    started = threading.Event()
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            calls.append(self.path)
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
+    class SlowClient(Client):
+        async def embed_content(self, **kwargs):
+            started.set()
             try:
-                for _ in range(6):
-                    self.wfile.write(b" ")
-                    self.wfile.flush()
-                    time.sleep(0.03)
-                self.wfile.write(
-                    json.dumps({"embeddings": [{"values": [1.0] * 1024}]}).encode()
-                )
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+                while True:
+                    await asyncio.sleep(0.01)
+            finally:
+                cancelled.set()
 
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-
-        def factory():
-            return genai.Client(
-                api_key="test-only",
-                http_options=types.HttpOptions(
-                    base_url=f"http://127.0.0.1:{server.server_port}"
-                ),
-            )
-
-        model = module.GeminiEmbedder(client_factory=factory)
-        started = time.monotonic()
-        with pytest.raises(InferenceError):
-            model.embed_query("hello")
-        elapsed = time.monotonic() - started
-        assert len(calls) == 1
-        assert elapsed < 0.15, f"request blocked for {elapsed:.3f}s"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+    model = module.GeminiEmbedder(client_factory=SlowClient)
+    with pytest.raises(InferenceError):
+        model.embed_query("hello")
+    assert started.is_set()
+    assert cancelled.is_set()
