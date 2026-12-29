@@ -232,6 +232,8 @@ def test_extended_runtime_profile_for_stream_and_multi_turn(monkeypatch) -> None
     captured_session: dict = {}
 
     class DummySession:
+        active_target = None
+
         def complete(self, req):
             return ModelReply("stop")
 

@@ -353,3 +353,431 @@ def test_parallel_retriever_calls_preserve_deterministic_order() -> None:
     )
     assert res.status == "answered"
     assert [c.chunk_id for c in res.citations] == ["chunk-1", "chunk-2"]
+
+
+def test_usage_completeness_marks_partial_or_estimated_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = RequestContext("req-usage-partial", BOARD_ID)
+    tool_call = ModelReply(
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
+        usage=UsageMetrics(100, 20, 120, 5, is_estimated=False),
+    )
+    tool_call_missing = ModelReply(
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
+        usage=None,
+    )
+    tool_call_estimated = ModelReply(
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
+        usage=UsageMetrics(100, 20, 120, 5, is_estimated=True),
+    )
+    final_ok = ModelReply(
+        text="Deadline is December 1 [S1].",
+        usage=UsageMetrics(250, 30, 280, 10, is_estimated=False),
+    )
+    final_missing = ModelReply(
+        text="Deadline is December 1 [S1].",
+        usage=None,
+    )
+
+    # 1. Present -> missing
+    res_present_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, final_missing),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_present_missing.status == "answered"
+    assert res_present_missing.usage == UsageMetrics(100, 20, 120, 5, is_estimated=True)
+
+    # 2. Missing -> present
+    res_missing_present = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_missing, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_missing_present.status == "answered"
+    assert res_missing_present.usage == UsageMetrics(
+        250, 30, 280, 10, is_estimated=True
+    )
+
+    # 3. One estimated turn + one exact turn
+    res_one_estimated = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_estimated, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_one_estimated.status == "answered"
+    assert res_one_estimated.usage == UsageMetrics(350, 50, 400, 15, is_estimated=True)
+
+    # 4. All turns exact -> is_estimated=False
+    res_all_exact = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_all_exact.status == "answered"
+    assert res_all_exact.usage == UsageMetrics(350, 50, 400, 15, is_estimated=False)
+
+    # 5. All turns missing -> usage=None
+    res_all_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_missing, final_missing),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_all_missing.status == "answered"
+    assert res_all_missing.usage is None
+
+    # 6. Verify SSE done payload and REST /v1/agent/chat propagate partial/None usage
+    done_partial = serialize_run_result_payload(
+        res_present_missing,
+        board_id=BOARD_ID,
+        question="Deadline?",
+        is_persisted=False,
+    )
+    assert done_partial["usage"] == {
+        "prompt_tokens": 100,
+        "completion_tokens": 20,
+        "total_tokens": 120,
+        "thoughts_tokens": 5,
+        "is_estimated": True,
+    }
+    done_none = serialize_run_result_payload(
+        res_all_missing,
+        board_id=BOARD_ID,
+        question="Deadline?",
+        is_persisted=False,
+    )
+    assert "usage" not in done_none or done_none["usage"] is None
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        "src.api.agent.chat_with_agent", lambda **kwargs: res_present_missing
+    )
+    rest_partial = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Deadline?", "board_id": str(uuid4())},
+    )
+    assert rest_partial.status_code == 200
+    assert rest_partial.json()["usage"]["is_estimated"] is True
+
+    monkeypatch.setattr(
+        "src.api.agent.chat_with_agent", lambda **kwargs: res_all_missing
+    )
+    rest_none = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Deadline?", "board_id": str(uuid4())},
+    )
+    assert rest_none.status_code == 200
+    assert rest_none.json()["usage"] is None
+
+
+def test_usage_recorded_before_post_call_deadline_cancel_and_malformed_exits() -> None:
+    import threading
+
+    ctx = RequestContext("req-usage-post-call", BOARD_ID)
+    tool_call = ModelReply(
+        tool_calls=(ToolCall("c1", TOOL_NAME, json.dumps({"query": "deadline"})),),
+        usage=UsageMetrics(100, 20, 120, 0),
+    )
+    final_ok = ModelReply(
+        text="Release is Dec 1 [S1].",
+        usage=UsageMetrics(250, 30, 280, 0),
+    )
+    final_missing = ModelReply(
+        text="Release is Dec 1 [S1].",
+        usage=None,
+    )
+
+    class _TripAfterSecondModel:
+        def __init__(self, replies: list[ModelReply], flag: dict[str, bool]) -> None:
+            self._replies = iter(replies)
+            self._count = 0
+            self._flag = flag
+
+        def complete(self, messages, *, tools=None, tool=None):
+            self._count += 1
+            reply = next(self._replies)
+            if self._count == 2:
+                self._flag["expired"] = True
+            return reply
+
+    # 1. Deadline exceeded right as turn 2 returns with valid usage -> 400 exact
+    exact_expired = {"expired": False}
+    res_deadline_exact = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_TripAfterSecondModel([tool_call, final_ok], exact_expired),
+        retriever=_FakeRetriever((CHUNK,)),
+        clock=lambda: 999.0 if exact_expired["expired"] else 0.0,
+    )
+    assert res_deadline_exact.status == "budget_exhausted"
+    assert res_deadline_exact.reason_code == "deadline_exceeded"
+    assert res_deadline_exact.answer is None
+    assert res_deadline_exact.usage == UsageMetrics(350, 50, 400, 0, is_estimated=False)
+
+    # 2. Deadline exceeded right as turn 2 returns with missing usage -> 120 estimated
+    expired_flag = {"expired": False}
+    res_deadline_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_TripAfterSecondModel([tool_call, final_missing], expired_flag),
+        retriever=_FakeRetriever((CHUNK,)),
+        clock=lambda: 999.0 if expired_flag["expired"] else 0.0,
+    )
+    assert res_deadline_missing.status == "budget_exhausted"
+    assert res_deadline_missing.reason_code == "deadline_exceeded"
+    assert res_deadline_missing.usage == UsageMetrics(
+        100, 20, 120, 0, is_estimated=True
+    )
+
+    # 3. Cancelled right as turn 2 returns with valid usage -> 400 exact, no answer
+    cancel_event = threading.Event()
+
+    class _CancelAfterSecondModel:
+        def __init__(self, replies: list[ModelReply]) -> None:
+            self._replies = iter(replies)
+            self._count = 0
+
+        def complete(self, messages, *, tools=None, tool=None):
+            self._count += 1
+            reply = next(self._replies)
+            if self._count == 2:
+                cancel_event.set()
+            return reply
+
+    res_cancelled = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_CancelAfterSecondModel([tool_call, final_ok]),
+        retriever=_FakeRetriever((CHUNK,)),
+        cancel_event=cancel_event,
+    )
+    assert res_cancelled.status == "cancelled"
+    assert res_cancelled.answer is None
+    assert res_cancelled.usage == UsageMetrics(350, 50, 400, 0, is_estimated=False)
+
+    # 4. Malformed (non-ModelReply) turn 2 -> marks missing usage -> 120 estimated
+    res_malformed = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, {"bad": "reply"}),  # type: ignore[arg-type]
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_malformed.status == "protocol_error"
+    assert res_malformed.reason_code == "invalid_model_reply"
+    assert res_malformed.usage == UsageMetrics(100, 20, 120, 0, is_estimated=True)
+
+    # 5. ModelReply with malformed field (text=123) but valid UsageMetrics -> 400 exact
+    malformed_reply = ModelReply(
+        text=123,  # type: ignore[arg-type]
+        usage=UsageMetrics(250, 30, 280, 0),
+    )
+    res_malformed_with_usage = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, malformed_reply),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_malformed_with_usage.status == "protocol_error"
+    assert res_malformed_with_usage.reason_code == "invalid_model_reply"
+    assert res_malformed_with_usage.usage == UsageMetrics(
+        350, 50, 400, 0, is_estimated=False
+    )
+
+
+def test_casual_greeting_avoids_english_false_positives_and_normalizes_nfd() -> None:
+    import unicodedata
+
+    assert _is_casual_greeting("Hello, thanks for the help!") is True
+    assert _is_casual_greeting("Hi, sorry I am late!") is True
+    nfd_board = unicodedata.normalize("NFD", "Chào, kiểm tra quá hạn giúp mình")
+    nfd_casual = unicodedata.normalize("NFD", "Chào bạn, cảm ơn nhé!")
+    assert _is_casual_greeting(nfd_board) is False
+    assert _is_casual_greeting(nfd_casual) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Release is Dec 1[S99].", ["S99"]),
+        ("According to doc[S99], ok.", ["S99"]),
+        ("Budget 1M [S1] and [S99](https://evil.example).", ["S1", "S99"]),
+        ("Deadline là ngày 12[S1].", ["S1"]),
+        ("Both [S1, S2] combined.", ["S1, S2"]),
+        ("Nested [[S99]] label.", ["[S99"]),
+        ("Valid [G3] and arr[0] and [view](https://example.com).", ["G3"]),
+    ],
+)
+def test_citation_extraction_catches_spoofed_and_adjacent_labels(
+    text: str, expected: list[str]
+) -> None:
+    assert _extract_citation_labels(text) == expected
+
+
+def test_extract_usage_metadata_handles_edge_cases() -> None:
+    from types import SimpleNamespace
+
+    from src.providers.gemini.client import _extract_usage_metadata
+
+    assert _extract_usage_metadata(SimpleNamespace(usage_metadata=None)) is None
+    assert (
+        _extract_usage_metadata(
+            SimpleNamespace(
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=True,
+                    candidates_token_count=False,
+                    total_token_count=None,
+                    thoughts_token_count=None,
+                )
+            )
+        )
+        is None
+    )
+    extracted = _extract_usage_metadata(
+        SimpleNamespace(
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=100,
+                candidates_token_count=25,
+                total_token_count=None,
+                thoughts_token_count=15,
+            )
+        )
+    )
+    assert extracted == UsageMetrics(
+        prompt_tokens=100,
+        completion_tokens=25,
+        total_tokens=140,
+        thoughts_tokens=15,
+        is_estimated=False,
+    )
+
+
+def test_gemini_stream_keeps_last_non_null_usage_metadata() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from google.genai import types
+
+    from src.agent.runner import Message
+    from src.providers.gemini.client import GeminiLlmProvider
+    from src.providers.llm.contracts import LlmRequest
+
+    chunks = [
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=types.Content(role="model", parts=[types.Part(text="Hi ")]),
+                    finish_reason=None,
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=50,
+                candidates_token_count=2,
+                total_token_count=52,
+                thoughts_token_count=0,
+            ),
+        ),
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=types.Content(
+                        role="model", parts=[types.Part(text="there")]
+                    ),
+                    finish_reason="STOP",
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=50,
+                candidates_token_count=10,
+                total_token_count=68,
+                thoughts_token_count=8,
+            ),
+        ),
+        SimpleNamespace(candidates=[], usage_metadata=None),
+    ]
+
+    class _FakeAsyncModels:
+        async def generate_content_stream(self, **_kwargs):
+            async def _gen():
+                for c in chunks:
+                    yield c
+
+            return _gen()
+
+    class _FakeAio:
+        models = _FakeAsyncModels()
+
+        async def aclose(self) -> None:
+            return None
+
+    class _FakeClient:
+        def __init__(self, **_kwargs) -> None:
+            self.aio = _FakeAio()
+
+        def close(self) -> None:
+            return None
+
+    provider = GeminiLlmProvider(api_key="test-key", client_factory=_FakeClient)
+    reply = asyncio.run(
+        provider.generate_stream(
+            LlmRequest(kind="agent", messages=(Message("user", "Hello"),)),
+            timeout_seconds=10.0,
+        )
+    )
+    assert reply.text == "Hi there"
+    assert reply.usage == UsageMetrics(50, 10, 68, 8, False)
+
+
+def test_usage_none_omitted_in_sse_done_and_null_in_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_res = RunResult(
+        request_id="req-no-usage",
+        status="answered",
+        reason_code="answered",
+        answer="No telemetry.",
+        usage=None,
+    )
+    done_payload = serialize_run_result_payload(
+        run_res,
+        board_id=BOARD_ID,
+        question="Hi",
+        is_persisted=False,
+    )
+    assert "usage" not in done_payload
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    monkeypatch.setattr("src.api.agent.chat_with_agent", lambda **kwargs: run_res)
+
+    client = TestClient(app)
+    res = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Hi", "board_id": str(uuid4())},
+    )
+    assert res.status_code == 200
+    assert res.json()["usage"] is None
+
+
+def test_agent_usage_metrics_rejects_negative_values() -> None:
+    from pydantic import ValidationError
+
+    from src.api.schemas import AgentUsageMetrics
+
+    with pytest.raises(ValidationError):
+        AgentUsageMetrics(prompt_tokens=-1)

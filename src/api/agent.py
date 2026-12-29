@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
@@ -43,6 +44,33 @@ from src.providers.llm.factory import (
 )
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["Agent"])
+
+
+class _CancellableStreamingResponse(StreamingResponse):
+    """StreamingResponse that cancels the worker and closes the iterator on exit."""
+
+    def __init__(
+        self,
+        content,
+        *,
+        cancel_event: threading.Event,
+        **kwargs,
+    ) -> None:
+        super().__init__(content, **kwargs)
+        self._cancel_event = cancel_event
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._cancel_event.set()
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if callable(aclose):
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await aclose()
+                    except Exception:
+                        pass
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -89,12 +117,18 @@ def _raise_agent_http_error(exc: Exception) -> None:
 def _to_runtime_llm_config(request: AgentChatRequest) -> LlmRuntimeConfig | None:
     if request.llm_config is None:
         return None
+    fallback_key = (
+        request.llm_config.fallback_api_key.get_secret_value()
+        if request.llm_config.fallback_api_key is not None
+        else None
+    )
     return LlmRuntimeConfig(
         provider=request.llm_config.provider,
         api_key=request.llm_config.api_key.get_secret_value(),
         model_name=request.llm_config.model_name,
         fallback_provider=request.llm_config.fallback_provider,
         fallback_model_name=request.llm_config.fallback_model_name,
+        fallback_api_key=fallback_key,
     )
 
 
@@ -302,25 +336,80 @@ async def agent_board_chat_stream(
         cancel_event.set()
         _raise_agent_http_error(startup_error)
 
+    def _parse_asgi_spec_version() -> tuple[int, ...]:
+        raw = http_request.scope.get("asgi", {}).get("spec_version", "2.0")
+        try:
+            return tuple(int(part) for part in str(raw).split("."))
+        except ValueError:
+            return (2, 0)
+
+    # On ASGI < 2.4 (e.g. 2.3), Starlette's StreamingResponse.__call__ already
+    # runs listen_for_disconnect(receive). Only own receive here on ASGI >= 2.4
+    # so there is always a single reader task per response lifecycle.
+    own_receive = _parse_asgi_spec_version() >= (2, 4)
+
+    async def _wait_for_disconnect() -> None:
+        try:
+            empty_body_replays = 0
+            backoff_seconds = 0.1
+            while True:
+                message = await http_request.receive()
+                msg_type = message.get("type")
+                if msg_type == "http.disconnect":
+                    return
+                if msg_type == "http.request" and not message.get("more_body", False):
+                    # Standard ASGI blocks on the next receive() until http.disconnect
+                    # with zero polling. Only back off if a wrapper replays empty
+                    # http.request frames without blocking.
+                    empty_body_replays += 1
+                    if empty_body_replays >= 2:
+                        await asyncio.sleep(backoff_seconds)
+                        backoff_seconds = min(backoff_seconds * 2, 1.0)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            return
+
     async def _event_generator():
+        disconnect_task: asyncio.Task[None] | None = (
+            asyncio.create_task(_wait_for_disconnect()) if own_receive else None
+        )
+        queue_task: asyncio.Task[tuple[str, dict[str, object]] | None] | None = None
         try:
             while True:
-                try:
-                    item = await asyncio.wait_for(event_queue.get(), timeout=0.1)
-                except TimeoutError:
-                    if await http_request.is_disconnected():
+                if disconnect_task is None:
+                    item = await event_queue.get()
+                else:
+                    queue_task = asyncio.create_task(event_queue.get())
+                    done, _ = await asyncio.wait(
+                        {queue_task, disconnect_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if disconnect_task in done:
                         cancel_event.set()
                         break
-                    continue
+                    item = queue_task.result()
+                    queue_task = None
                 if item is None:
                     break
                 event_name, payload = item
                 yield _format_sse(event_name, payload)
         finally:
             cancel_event.set()
+            pending: list[asyncio.Task[object]] = []
+            if queue_task is not None and not queue_task.done():
+                queue_task.cancel()
+                pending.append(queue_task)
+            if disconnect_task is not None and not disconnect_task.done():
+                disconnect_task.cancel()
+                pending.append(disconnect_task)
+            if pending:
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(*pending, return_exceptions=True)
 
-    return StreamingResponse(
+    return _CancellableStreamingResponse(
         _event_generator(),
+        cancel_event=cancel_event,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -1103,7 +1103,6 @@ def chat_with_agent(
             )
 
         active_model = model
-        owned_llm_session = None
         active_provider_name: str | None = None
         active_model_name: str = (
             os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
@@ -1171,6 +1170,11 @@ def chat_with_agent(
             on_event=_wrapped_on_event if on_event is not None else None,
             cancel_event=cancel_event,
         )
+        if (
+            owned_llm_session is not None
+            and owned_llm_session.active_target is not None
+        ):
+            active_provider_name, active_model_name = owned_llm_session.active_target
         e2e_ms = (time.perf_counter() - turn_started) * 1000
         if on_event is not None:
             if result.status in _STREAM_ERROR_STATUSES:

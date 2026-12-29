@@ -228,6 +228,9 @@ class AgentLlmConfig(BaseModel):
         default=None, max_length=MAX_LLM_MODEL_NAME_CHARS
     )
     api_key: SecretStr = Field(min_length=1, max_length=MAX_LLM_API_KEY_CHARS)
+    fallback_api_key: SecretStr | None = Field(
+        default=None, max_length=MAX_LLM_API_KEY_CHARS
+    )
 
     @field_validator("model_name", "fallback_model_name")
     @classmethod
@@ -239,9 +242,11 @@ class AgentLlmConfig(BaseModel):
         cleaned = value.strip()
         return cleaned if cleaned else None
 
-    @field_validator("api_key")
+    @field_validator("api_key", "fallback_api_key")
     @classmethod
-    def validate_api_key_non_blank(cls, value: SecretStr) -> SecretStr:
+    def validate_api_key_non_blank(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
         if not value.get_secret_value().strip():
             raise ValueError("api_key must not be blank")
         return value
@@ -357,10 +362,10 @@ class AgentProposedAction(BaseModel):
 class AgentUsageMetrics(BaseModel):
     """Token usage metrics returned by the LLM provider."""
 
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
-    thoughts_tokens: int = 0
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    thoughts_tokens: int = Field(default=0, ge=0)
     is_estimated: bool = False
 
 
