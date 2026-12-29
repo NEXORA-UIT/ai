@@ -12,6 +12,7 @@ from src.api.answers import router as answers_router
 from src.api.documents import router as documents_router
 from src.api.search import router as search_router
 from src.embedding.runtime import close_default_embedder, get_default_embedder
+from src.persistence.postgres import close_all_pools
 
 
 def _warmup_models() -> None:
@@ -26,6 +27,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await run_in_threadpool(close_default_embedder)
+        await run_in_threadpool(close_all_pools)
 
 
 def create_app() -> FastAPI:

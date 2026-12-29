@@ -138,12 +138,15 @@ class HttpBoardDataProvider(BoardDataProvider):
         priority: str | None = None,
         is_overdue: bool | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> CardSearchResult:
         """Search and filter board cards within the designated board via
         Backend Internal API.
         """
         clamped_limit = min(max(limit, 1), 50)
         params: dict[str, str] = {"limit": str(clamped_limit)}
+        if offset > 0:
+            params["offset"] = str(offset)
 
         if query and query.strip():
             params["query"] = query.strip()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -14,9 +15,15 @@ from pgvector.psycopg import register_vector
 from src.persistence.config import DATABASE_STORAGE_CONNECT_TIMEOUT_SECONDS
 from src.persistence.errors import DatabaseConnectionError
 
+logger = logging.getLogger(__name__)
+
 try:
     from psycopg_pool import ConnectionPool
 except ImportError:  # pragma: no cover - optional fallback when pool not installed
+    logger.warning(
+        "psycopg_pool is not installed; falling back to per-request PostgreSQL "
+        "connections."
+    )
     ConnectionPool = None  # type: ignore[assignment,misc]
 
 _POOL_LOCK = threading.Lock()
@@ -65,8 +72,12 @@ def get_connection_pool(
                 open=True,
             )
         except Exception as exc:
+            logger.warning(
+                "Failed to initialize PostgreSQL connection pool: %s",
+                type(exc).__name__,
+            )
             raise DatabaseConnectionError(
-                f"Failed to initialize PostgreSQL connection pool: {exc}"
+                "Failed to initialize PostgreSQL connection pool."
             ) from exc
         _POOLS[url] = pool
         return pool
@@ -127,13 +138,24 @@ def connection_context(
 
     pool = get_connection_pool(database_url=database_url)
     if pool is not None:
+        cm = pool.connection()
         try:
-            with pool.connection() as conn:
-                yield conn
+            conn = cm.__enter__()
         except psycopg.Error as exc:
+            logger.warning(
+                "Failed to acquire PostgreSQL pooled connection: %s",
+                type(exc).__name__,
+            )
             raise DatabaseConnectionError(
-                f"Failed to acquire PostgreSQL pooled connection: {exc}"
+                "Failed to acquire PostgreSQL pooled connection."
             ) from exc
+        try:
+            yield conn
+        except BaseException as exc:
+            cm.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+        else:
+            cm.__exit__(None, None, None)
         return
 
     conn = connect_pgvector(database_url=database_url)

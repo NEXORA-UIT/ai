@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from src.agent.board_context_provider import MemberWorkloadItem
 from src.agent.github_tools import redact_secrets
 from src.agent.models import BoardListSummary, CardSummary
+
+logger = logging.getLogger(__name__)
 
 PROPOSAL_TOOL_NAME = "propose_board_action"
 MAX_PROPOSALS_PER_TURN = 5
@@ -22,8 +25,10 @@ MAX_SUMMARY_CHARS = 240
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_CHARS = 4_000
 MAX_RATIONALE_CHARS = 1_000
-DUPLICATE_JACCARD_THRESHOLD = 0.85
+DUPLICATE_JACCARD_THRESHOLD = 0.75
+DUPLICATE_CONTAINMENT_THRESHOLD = 0.85
 DUPLICATE_SEMANTIC_THRESHOLD = 0.82
+MAX_SEMANTIC_DEDUP_CANDIDATES = 100
 
 VALID_ACTION_TYPES: tuple[str, ...] = (
     "CREATE_CARD",
@@ -122,30 +127,31 @@ def proposal_tool_schema() -> dict[str, object]:
     }
 
 
+_PHRASE_SYNONYMS: tuple[tuple[str, str], ...] = (
+    ("sua loi", "fix bug"),
+    ("khac phuc", "fix"),
+    ("dang nhap", "login"),
+    ("xac thuc", "authentication"),
+    ("cap nhat", "update"),
+    ("kiem thu", "test"),
+    ("trien khai", "implement"),
+    ("them moi", "add"),
+    ("tao moi", "create"),
+    ("xoa bo", "delete"),
+)
+
 _CANONICAL_SYNONYMS: dict[str, str] = {
     "sua": "fix",
-    "khac": "fix",
     "loi": "bug",
     "error": "bug",
     "issue": "bug",
-    "dang": "login",
-    "nhap": "login",
     "signin": "login",
     "auth": "authentication",
-    "xac": "authentication",
-    "thuc": "authentication",
     "them": "add",
     "tao": "create",
-    "implement": "add",
     "build": "create",
-    "cap": "update",
-    "nhat": "update",
     "xoa": "delete",
     "remove": "delete",
-    "kiem": "test",
-    "thu": "test",
-    "trien": "implement",
-    "khai": "implement",
 }
 
 
@@ -159,7 +165,10 @@ def _strip_diacritics(text: str) -> str:
 def normalize_title_tokens(title: str) -> tuple[str, frozenset[str]]:
     folded = _strip_diacritics(title).casefold()
     cleaned = _NON_WORD_RE.sub(" ", folded).strip()
-    raw_tokens = [part for part in cleaned.split() if part]
+    rewritten = f" {cleaned} "
+    for phrase, canonical_phrase in _PHRASE_SYNONYMS:
+        rewritten = rewritten.replace(f" {phrase} ", f" {canonical_phrase} ")
+    raw_tokens = [part for part in rewritten.split() if part]
     canonical = frozenset(_CANONICAL_SYNONYMS.get(tok, tok) for tok in raw_tokens)
     return cleaned, canonical
 
@@ -175,55 +184,101 @@ def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-def find_duplicate_card(
+def check_duplicate_card(
     title: str,
     existing_cards: Sequence[CardSummary],
     *,
     embedder: Any | None = None,
     semantic_threshold: float = DUPLICATE_SEMANTIC_THRESHOLD,
-) -> CardSummary | None:
+    embedding_cache: dict[str, Sequence[float]] | None = None,
+) -> tuple[CardSummary | None, Literal["hard", "soft"] | None]:
+    """Return (matched_card, severity) where exact/high-Jaccard is 'hard' and
+    subset-containment or semantic-only match is 'soft' (advisory warning)."""
     norm_title, tokens = normalize_title_tokens(title)
     if not norm_title:
-        return None
+        return None, None
     non_empty_cards: list[CardSummary] = []
+    soft_match: CardSummary | None = None
     for card in existing_cards:
         other_norm, other_tokens = normalize_title_tokens(card.title)
         if not other_norm:
             continue
         non_empty_cards.append(card)
         if norm_title == other_norm:
-            return card
+            return card, "hard"
         if tokens and other_tokens:
             intersection = len(tokens & other_tokens)
             union = len(tokens | other_tokens)
             jaccard = intersection / union if union else 0.0
+            if jaccard >= DUPLICATE_JACCARD_THRESHOLD:
+                return card, "hard"
             containment = intersection / min(len(tokens), len(other_tokens))
-            if jaccard >= 0.65 or (
-                intersection >= 2 and containment >= DUPLICATE_JACCARD_THRESHOLD
+            if (
+                soft_match is None
+                and intersection >= 2
+                and containment >= DUPLICATE_CONTAINMENT_THRESHOLD
             ):
-                return card
+                soft_match = card
 
     if embedder is not None and non_empty_cards:
         embed_fn = getattr(embedder, "embed_texts", None)
         if callable(embed_fn):
+            candidates = non_empty_cards[:MAX_SEMANTIC_DEDUP_CANDIDATES]
+            cache = embedding_cache if embedding_cache is not None else {}
+            texts_to_embed: list[str] = []
+            if title not in cache:
+                texts_to_embed.append(title)
+            for c in candidates:
+                if c.title not in cache and c.title not in texts_to_embed:
+                    texts_to_embed.append(c.title)
             try:
-                vectors = embed_fn([title, *(c.title for c in non_empty_cards)])
-                if len(vectors) == len(non_empty_cards) + 1:
-                    query_vec = vectors[0]
+                if texts_to_embed:
+                    vectors = embed_fn(texts_to_embed)
+                    if len(vectors) == len(texts_to_embed):
+                        for txt, vec in zip(texts_to_embed, vectors, strict=True):
+                            cache[txt] = vec
+                query_vec = cache.get(title)
+                if query_vec is not None:
                     best_card: CardSummary | None = None
                     best_sim = -1.0
-                    for card, card_vec in zip(
-                        non_empty_cards, vectors[1:], strict=True
-                    ):
+                    for card in candidates:
+                        card_vec = cache.get(card.title)
+                        if card_vec is None:
+                            continue
                         sim = _cosine_similarity(query_vec, card_vec)
                         if sim > best_sim:
                             best_sim = sim
                             best_card = card
                     if best_card is not None and best_sim >= semantic_threshold:
-                        return best_card
+                        return best_card, "soft"
             except Exception:
-                pass
-    return None
+                logger.warning(
+                    "Semantic duplicate check embedder failed; falling back to "
+                    "lexical duplicate check.",
+                    exc_info=True,
+                )
+
+    if soft_match is not None:
+        return soft_match, "soft"
+    return None, None
+
+
+def find_duplicate_card(
+    title: str,
+    existing_cards: Sequence[CardSummary],
+    *,
+    embedder: Any | None = None,
+    semantic_threshold: float = DUPLICATE_SEMANTIC_THRESHOLD,
+    embedding_cache: dict[str, Sequence[float]] | None = None,
+) -> CardSummary | None:
+    matched, _severity = check_duplicate_card(
+        title,
+        existing_cards,
+        embedder=embedder,
+        semantic_threshold=semantic_threshold,
+        embedding_cache=embedding_cache,
+    )
+    return matched
 
 
 def _effective_member_profile(
@@ -598,22 +653,33 @@ def build_proposed_action(
     members: Sequence[MemberWorkloadItem],
     duplicate_check_cards: Sequence[CardSummary] | None = None,
     embedder: Any | None = None,
+    embedding_cache: dict[str, Sequence[float]] | None = None,
 ) -> ProposedAction:
     action_type, summary, payload = parse_proposal_envelope(arguments)
     client_proposal_id = f"prop-{proposal_index}"
     dup_pool = (
         duplicate_check_cards if duplicate_check_cards is not None else existing_cards
     )
+    cache = embedding_cache if embedding_cache is not None else {}
 
     if action_type == "CREATE_CARD":
         draft = _normalize_card_draft(payload, board_lists=board_lists, members=members)
-        dup = find_duplicate_card(str(draft["title"]), dup_pool, embedder=embedder)
-        if dup is not None:
+        dup, severity = check_duplicate_card(
+            str(draft["title"]),
+            dup_pool,
+            embedder=embedder,
+            embedding_cache=cache,
+        )
+        if dup is not None and severity == "hard":
             raise ProposalValidationError(
                 "duplicate_card",
                 f"Similar card already exists on this Board: '{dup.title}'.",
                 matchedCardId=dup.id,
                 matchedCardTitle=dup.title,
+            )
+        if dup is not None and severity == "soft":
+            draft["duplicateWarning"] = (
+                f"Possible duplicate of existing card '{dup.title}' ({dup.id})."
             )
         return ProposedAction(client_proposal_id, action_type, summary, draft, ())
 
@@ -637,23 +703,6 @@ def build_proposed_action(
                 raise ProposalValidationError(
                     "invalid_proposal", "Each batch item must be an object."
                 )
-            draft_title = _clean_text(
-                raw_item.get("title"),
-                field_name="title",
-                max_len=MAX_TITLE_CHARS,
-                required=True,
-            )
-            assert draft_title is not None
-            dup = find_duplicate_card(draft_title, seen_batch_cards, embedder=embedder)
-            if dup is not None:
-                skipped.append(
-                    {
-                        "title": draft_title,
-                        "matchedCardId": dup.id,
-                        "matchedCardTitle": dup.title,
-                    }
-                )
-                continue
             draft = _normalize_card_draft(
                 raw_item,
                 board_lists=board_lists,
@@ -661,8 +710,13 @@ def build_proposed_action(
                 assigned_deltas=assigned_deltas,
             )
             title = str(draft["title"])
-            dup = find_duplicate_card(title, seen_batch_cards, embedder=embedder)
-            if dup is not None:
+            dup, severity = check_duplicate_card(
+                title,
+                seen_batch_cards,
+                embedder=embedder,
+                embedding_cache=cache,
+            )
+            if dup is not None and severity == "hard":
                 skipped.append(
                     {
                         "title": title,
@@ -671,6 +725,10 @@ def build_proposed_action(
                     }
                 )
                 continue
+            if dup is not None and severity == "soft":
+                draft["duplicateWarning"] = (
+                    f"Possible duplicate of existing card '{dup.title}' ({dup.id})."
+                )
             raw_key = _clean_text(
                 raw_item.get("clientKey"), field_name="clientKey", max_len=64
             )

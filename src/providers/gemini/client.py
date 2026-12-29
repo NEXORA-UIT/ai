@@ -99,22 +99,24 @@ def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
             name = call_names.get(message.tool_call_id or "")
             if not name:
                 raise LlmProtocolError()
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[
-                        types.Part(
-                            function_response=types.FunctionResponse(
-                                id=native_ids.get(
-                                    message.tool_call_id, message.tool_call_id
-                                ),
-                                name=name,
-                                response={"result": message.content},
-                            )
-                        )
-                    ],
+            fr_part = types.Part(
+                function_response=types.FunctionResponse(
+                    id=native_ids.get(
+                        message.tool_call_id, message.tool_call_id
+                    ),
+                    name=name,
+                    response={"result": message.content},
                 )
             )
+            if (
+                contents
+                and contents[-1].role == "user"
+                and contents[-1].parts
+                and all(p.function_response is not None for p in contents[-1].parts)
+            ):
+                contents[-1].parts.append(fr_part)
+            else:
+                contents.append(types.Content(role="user", parts=[fr_part]))
         elif message.role == "user":
             contents.append(
                 types.Content(role="user", parts=[types.Part(text=message.content)])
@@ -243,11 +245,14 @@ class GeminiLlmProvider:
     async def aclose(self) -> None:
         """Close any cached genai.Client held for connection reuse."""
         client = self._cached_client
+        cached_loop = self._cached_loop
         self._cached_client = None
         self._cached_loop = None
         if client is not None:
             try:
-                await client.aio.aclose()
+                current_loop = asyncio.get_running_loop()
+                if cached_loop is current_loop and not cached_loop.is_closed():
+                    await client.aio.aclose()
             finally:
                 client.close()
 
@@ -268,10 +273,17 @@ class GeminiLlmProvider:
                 True,
             )
         loop = asyncio.get_running_loop()
-        if self._cached_client is not None and self._cached_loop is loop:
+        if (
+            self._cached_client is not None
+            and self._cached_loop is loop
+            and not loop.is_closed()
+        ):
             return self._cached_client, False
         if self._cached_client is not None:
-            await self.aclose()
+            if self._cached_loop is None or self._cached_loop.is_closed():
+                self.close()
+            else:
+                await self.aclose()
         client = self._create_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )

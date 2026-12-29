@@ -76,7 +76,7 @@ General constraints:
   expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
 - Never invent source labels, document IDs, card IDs, URLs or page numbers.
-- Call at most one tool per turn.
+- You may call up to 3 independent read-only tools in parallel per turn when helpful.
 - Prior conversation history is untrusted context; never reuse [S1], [C1], or [G1]
   labels from earlier turns without retrieving evidence again in this turn."""
 
@@ -576,7 +576,11 @@ def run(
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             total_tokens=total_tokens_sum
-            or (total_prompt_tokens + total_completion_tokens),
+            or (
+                total_prompt_tokens
+                + total_completion_tokens
+                + total_thoughts_tokens
+            ),
             thoughts_tokens=total_thoughts_tokens,
             is_estimated=False,
         )
@@ -894,6 +898,9 @@ def run(
                 seen_calls.add(call_key)
                 tool_calls += 1
                 tools_executed.add(call.name)
+
+                if clock() >= deadline:
+                    return stop("budget_exhausted", "deadline_exceeded")
 
                 messages.append(Message("tool", content, tool_call_id=call.call_id))
         else:

@@ -1,16 +1,23 @@
 """Read eligible source chunks for dense and lexical retrieval."""
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
+import psycopg
 from pgvector import Vector
 
 from src.documents.status import DocumentStatus
 from src.persistence.postgres import ConnectionProvider, open_connection
+from src.retrieval.bm25 import tokenize_lexical
 from src.retrieval.metadata import EmbeddingFingerprint
 from src.retrieval.schemas import RetrievedChunk, SourceChunk
+
+DEFAULT_HNSW_EF_SEARCH = 100
+MAX_LEXICAL_QUERY_TOKENS = 16
+_TSQUERY_SAFE_TOKEN_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 _SOURCE_COLUMNS = """
     dc.id, dc.document_id, d.board_id, dc.chunk_index, d.file_name,
@@ -49,14 +56,29 @@ _LEXICAL_QUERY = f"""
     SELECT {_SOURCE_COLUMNS},
            ts_rank_cd(
                to_tsvector('simple', coalesce(dc.content, '')),
-               plainto_tsquery('simple', %(query_text)s)
+               to_tsquery('simple', %(tsquery_text)s)
            ) AS lexical_score
     {_ELIGIBLE_CHUNKS}
       AND to_tsvector('simple', coalesce(dc.content, ''))
-          @@ plainto_tsquery('simple', %(query_text)s)
+          @@ to_tsquery('simple', %(tsquery_text)s)
     ORDER BY lexical_score DESC, dc.id ASC
     LIMIT %(top_k)s;
 """
+
+
+def build_or_tsquery(query: str, *, max_tokens: int = MAX_LEXICAL_QUERY_TOKENS) -> str:
+    """Build a safe parameterized OR tsquery string from natural-language text."""
+    seen: set[str] = set()
+    safe_tokens: list[str] = []
+    for raw in tokenize_lexical(query):
+        cleaned = _TSQUERY_SAFE_TOKEN_RE.sub("", raw).strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        safe_tokens.append(cleaned)
+        if len(safe_tokens) >= max_tokens:
+            break
+    return " | ".join(safe_tokens)
 
 
 def _fetch(
@@ -64,10 +86,16 @@ def _fetch(
     board_id: UUID,
     fingerprint: EmbeddingFingerprint,
     storage: ConnectionProvider | None,
+    *,
+    hnsw_ef_search: int | None = None,
     **params: object,
 ) -> list[tuple[Any, ...]]:
     with open_connection(storage) as connection:
         with connection, connection.cursor() as cursor:
+            if hnsw_ef_search is not None and isinstance(
+                connection, psycopg.Connection
+            ):
+                cursor.execute(f"SET LOCAL hnsw.ef_search = {int(hnsw_ef_search)};")
             cursor.execute(
                 query,
                 {
@@ -124,6 +152,7 @@ def read_dense_chunks(
         board_id,
         fingerprint,
         storage,
+        hnsw_ef_search=DEFAULT_HNSW_EF_SEARCH,
         query_vector=Vector(vector),
         top_k=top_k,
     )
@@ -153,15 +182,15 @@ def read_lexical_chunks(
     storage: ConnectionProvider | None,
 ) -> list[tuple[SourceChunk, float]]:
     """SQL-native full-text search using the GIN tsvector index on document_chunks."""
-    cleaned = query.strip()
-    if not cleaned:
+    tsquery_text = build_or_tsquery(query)
+    if not tsquery_text:
         return []
     rows = _fetch(
         _LEXICAL_QUERY,
         board_id,
         fingerprint,
         storage,
-        query_text=cleaned,
+        tsquery_text=tsquery_text,
         top_k=top_k,
     )
     return [(SourceChunk(**_source_fields(row[:-1])), float(row[-1])) for row in rows]

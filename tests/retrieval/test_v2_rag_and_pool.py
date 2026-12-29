@@ -1,16 +1,32 @@
-"""Tests for #24: psycopg_pool, SQL tsvector lexical search, semantic duplicates."""
+"""Tests for #24: psycopg_pool, OR tsvector, Gemini history/reuse, races, dedup."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 from uuid import UUID
 
+import httpx
+import psycopg
 import pytest
+from google import genai
 
-from src.agent.models import BoardListSummary, CardSearchResult, CardSummary
-from src.agent.proposal_tools import build_proposed_action, find_duplicate_card
-from src.agent.runner import Limits, RequestContext
+from src.agent.models import (
+    BoardListSummary,
+    BoardSummary,
+    CardSearchResult,
+    CardSummary,
+)
+from src.agent.proposal_tools import (
+    build_proposed_action,
+    check_duplicate_card,
+    find_duplicate_card,
+)
+from src.agent.runner import Limits, Message, RequestContext, ToolCall
 from src.agent.service import build_default_tool_registry
 from src.embedding.config import (
     DEFAULT_DENSE_DIMENSION,
@@ -19,7 +35,12 @@ from src.embedding.config import (
     DEFAULT_NORMALIZE_EMBEDDINGS,
 )
 from src.persistence import postgres
+from src.persistence.chunk_reader import build_or_tsquery
 from src.persistence.document_storage import DocumentStorage
+from src.providers.gemini.client import GeminiLlmProvider, _history
+from src.providers.llm.budget import LlmBudget
+from src.providers.llm.contracts import LlmRequest, ProviderFactory
+from src.providers.llm.session import RequestLlmSession
 from src.retrieval.hybrid import search_candidates
 from src.retrieval.metadata import EmbeddingFingerprint
 from src.retrieval.schemas import RetrievedChunk
@@ -50,7 +71,7 @@ def _lexical_row(chunk_id: str, content: str, score: float) -> tuple[object, ...
     )
 
 
-def test_psycopg_pool_is_used_by_connection_context_and_document_storage(
+def test_psycopg_pool_reused_and_caller_sql_errors_not_masked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_conn = MagicMock()
@@ -76,14 +97,20 @@ def test_psycopg_pool_is_used_by_connection_context_and_document_storage(
             assert conn1 is fake_conn
         with postgres.open_connection(storage) as conn2:
             assert conn2 is fake_conn
-        # Pool is reused across calls for the same URL
         assert len(created_pools) == 1
         assert created_pools[0]["conninfo"] == "postgresql://user:pass@localhost/db"
+
+        # Caller SQL errors (e.g., ForeignKeyViolation) must propagate untouched
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            with postgres.connection_context(
+                database_url="postgresql://user:pass@localhost/db"
+            ):
+                raise psycopg.errors.ForeignKeyViolation("fk_board_id")
     finally:
         postgres.close_all_pools()
 
 
-def test_sql_lexical_search_uses_tsvector_without_loading_corpus(
+def test_sql_lexical_search_uses_or_tsquery_for_vietnamese_without_loading_corpus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     storage = MagicMock()
@@ -91,11 +118,10 @@ def test_sql_lexical_search_uses_tsvector_without_loading_corpus(
     cursor = MagicMock()
     chunk_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     cursor.fetchall.return_value = [
-        _lexical_row(chunk_id, "Authentication timeout fix", 0.75)
+        _lexical_row(chunk_id, "Deadline đăng nhập sprint 3", 0.75)
     ]
     conn.__enter__.return_value = conn
     conn.cursor.return_value.__enter__.return_value = cursor
-    storage.connection = None
     storage.get_connection.return_value = conn
 
     def _forbid_corpus(*args, **kwargs):
@@ -103,8 +129,13 @@ def test_sql_lexical_search_uses_tsvector_without_loading_corpus(
 
     monkeypatch.setattr("src.retrieval.sparse.read_corpus_chunks", _forbid_corpus)
 
+    vi_question = "Hôm nay deadline của task đăng nhập là khi nào?"
+    tsq = build_or_tsquery(vi_question)
+    assert " | " in tsq
+    assert "deadline" in tsq
+
     result = search_sparse_with_stats(
-        "authentication timeout",
+        vi_question,
         _BOARD_A,
         top_k=5,
         fingerprint=_FP,
@@ -114,10 +145,12 @@ def test_sql_lexical_search_uses_tsvector_without_loading_corpus(
     assert len(result.hits) == 1
     assert result.hits[0].source.chunk_id == chunk_id
     assert result.hits[0].sparse_score == pytest.approx(0.75)
+    assert result.corpus_size is None
     sql, params = cursor.execute.call_args.args
     assert "to_tsvector('simple'" in sql
-    assert "plainto_tsquery('simple'" in sql
-    assert params["query_text"] == "authentication timeout"
+    assert "to_tsquery('simple'" in sql
+    assert "plainto_tsquery" not in sql
+    assert " | " in params["tsquery_text"]
     assert params["top_k"] == 5
 
 
@@ -150,7 +183,7 @@ def test_hybrid_search_enables_sql_lexical_for_postgres_storage(
 
     def _fake_sparse(*args, **kwargs):
         captured.update(kwargs)
-        return MagicMock(hits=[], corpus_size=0)
+        return MagicMock(hits=[], corpus_size=None)
 
     monkeypatch.setattr("src.retrieval.hybrid.search_sparse_with_stats", _fake_sparse)
 
@@ -166,107 +199,130 @@ def test_hybrid_search_enables_sql_lexical_for_postgres_storage(
 
 
 @pytest.mark.parametrize(
-    ("existing_title", "new_title", "expected_match"),
+    ("existing_title", "new_title", "expected_severity"),
     [
-        ("Sửa lỗi đăng nhập", "Sua loi dang nhap", True),
-        ("Fix login bug", "Sửa lỗi đăng nhập", True),
-        ("Tạo trang thanh toán", "Create payment page", False),
-        ("Cập nhật tài liệu API", "Update API documentation", False),
-        ("Thêm kiểm thử đăng nhập", "Add login test", True),
+        ("Sửa lỗi đăng nhập", "Sua loi dang nhap", "hard"),
+        ("Fix login bug", "Sửa lỗi đăng nhập", "hard"),
+        ("Thêm kiểm thử đăng nhập", "Add login test", "hard"),
+        ("Fix payment gateway timeout bug in checkout", "Fix bug", "soft"),
+        ("Cập nhật tài liệu", "Cấp quyền truy cập", None),
+        ("Đăng nhập hệ thống", "Nhập kho hàng hóa", None),
+        ("Tính năng khác biệt", "Tính năng fix", None),
+        ("Tạo trang thanh toán", "Create payment page", None),
     ],
 )
-def test_find_duplicate_card_bilingual_diacritics_and_synonyms(
+def test_duplicate_card_bilingual_phrases_and_no_false_positives(
     existing_title: str,
     new_title: str,
-    expected_match: bool,
+    expected_severity: str | None,
 ) -> None:
     existing = [CardSummary("card-1", existing_title, "HIGH", "TODO", "Backlog")]
-    match = find_duplicate_card(new_title, existing)
-    assert (match is not None) is expected_match
+    card, severity = check_duplicate_card(new_title, existing)
+    assert severity == expected_severity
+    assert (card is not None) is (expected_severity is not None)
 
 
-def test_find_duplicate_card_semantic_embedding_similarity_and_fallback() -> None:
+def test_semantic_duplicate_uses_dynamic_vectors_cache_and_soft_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     existing = [
         CardSummary("card-1", "Implement OAuth2 SSO flow", "HIGH", "TODO", "Backlog"),
         CardSummary("card-2", "Design landing page hero", "LOW", "TODO", "Backlog"),
     ]
+    vec_map = {
+        "Implement OAuth2 SSO flow": [0.95, 0.05, 0.0],
+        "Triển khai đăng nhập một lần cho doanh nghiệp": [0.94, 0.06, 0.0],
+        "Design landing page hero": [0.0, 0.0, 1.0],
+        "Write database backup runbook": [0.0, 1.0, 0.0],
+    }
+    embed_calls: list[list[str]] = []
 
-    class _FakeEmbedder:
+    class _DynamicEmbedder:
         def embed_texts(self, texts: list[str]) -> list[list[float]]:
-            # Query matches card-1 semantically, orthogonal to card-2
-            return [
-                [0.95, 0.05, 0.0],
-                [0.94, 0.06, 0.0],
-                [0.0, 0.0, 1.0],
-            ]
+            embed_calls.append(list(texts))
+            return [vec_map.get(t, [0.1, 0.1, 0.1]) for t in texts]
 
+    cache: dict[str, list[float]] = {}
     match = find_duplicate_card(
         "Triển khai đăng nhập một lần cho doanh nghiệp",
         existing,
-        embedder=_FakeEmbedder(),
+        embedder=_DynamicEmbedder(),
+        embedding_cache=cache,
     )
     assert match is not None
     assert match.id == "card-1"
+    assert len(embed_calls) == 1
 
-    # Embedder failure degrades gracefully to lexical check without crashing
+    # Second call with same cache should NOT re-embed existing titles
+    action = build_proposed_action(
+        '{"actionType":"CREATE_CARD","summary":"Add SSO",'
+        '"payload":{"title":"Triển khai đăng nhập một lần cho doanh nghiệp"}}',
+        proposal_index=1,
+        board_lists=[BoardListSummary("list-1", "Backlog", "TODO", 0)],
+        existing_cards=existing,
+        members=[],
+        embedder=_DynamicEmbedder(),
+        embedding_cache=cache,
+    )
+    # Semantic-only match emits soft duplicateWarning rather than hard-rejecting
+    assert "duplicateWarning" in action.payload_json
+    assert "Implement OAuth2 SSO flow" in str(action.payload_json["duplicateWarning"])
+    assert len(embed_calls) == 1  # 100% cache hit
+
+    # Embedder failure degrades gracefully AND logs warning
     class _BrokenEmbedder:
         def embed_texts(self, texts: list[str]):
             raise RuntimeError("embedder offline")
 
-    assert (
-        find_duplicate_card(
-            "Completely unrelated card",
-            existing,
-            embedder=_BrokenEmbedder(),
+    with caplog.at_level(logging.WARNING):
+        assert (
+            find_duplicate_card(
+                "Completely unrelated card",
+                existing,
+                embedder=_BrokenEmbedder(),
+            )
+            is None
         )
-        is None
-    )
-
-    # build_proposed_action forwards embedder and raises duplicate_card
-    args = (
-        '{"actionType":"CREATE_CARD","summary":"Add SSO",'
-        '"payload":{"title":"Triển khai đăng nhập một lần cho doanh nghiệp"}}'
-    )
-    with pytest.raises(ValueError, match="Similar card already exists"):
-        build_proposed_action(
-            args,
-            proposal_index=1,
-            board_lists=[BoardListSummary("list-1", "Backlog", "TODO", 0)],
-            existing_cards=existing,
-            members=[],
-            embedder=_FakeEmbedder(),
-        )
+    assert "Semantic duplicate check embedder failed" in caplog.text
 
 
-def test_service_proposal_card_fetch_expands_past_initial_200_cap() -> None:
-    limits_seen: list[int] = []
+def test_service_proposal_card_fetch_paginates_under_limit_50_clamp() -> None:
+    calls_seen: list[tuple[int, int]] = []
     cards_250 = tuple(
         CardSummary(f"card-{i}", f"Task number {i}", "MEDIUM", "TODO", "Backlog")
         for i in range(250)
     )
 
-    class _BigBoardProvider:
+    class _ClampedBoardProvider:
         def get_board_summary(self, board_id: str):
             return MagicMock(
                 board_id=board_id,
                 lists=(BoardListSummary("l1", "Todo", "TODO", 0),),
             )
 
-        def search_board_cards(self, board_id: str, *, limit: int = 20, **kwargs):
-            limits_seen.append(limit)
-            subset = cards_250[:limit]
+        def search_board_cards(
+            self,
+            board_id: str,
+            *,
+            limit: int = 20,
+            offset: int = 0,
+            **kwargs,
+        ):
+            # Enforce the exact same 50-card clamp as HttpBoardDataProvider / BE
+            clamped = min(max(limit, 1), 50)
+            calls_seen.append((clamped, offset))
+            subset = cards_250[offset : offset + clamped]
             return CardSearchResult(
                 cards=subset,
                 total_count=len(cards_250),
-                has_more=len(subset) < len(cards_250),
+                has_more=(offset + len(subset)) < len(cards_250),
             )
 
     registry = build_default_tool_registry(
         retriever=MagicMock(),
-        board_provider=_BigBoardProvider(),
+        board_provider=_ClampedBoardProvider(),
         user_role="PM",
     )
-    # Try to create a duplicate of card #240 (beyond the old 200 cap)
     res = registry.execute(
         "propose_board_action",
         '{"actionType":"CREATE_CARD","summary":"Dup",'
@@ -274,5 +330,135 @@ def test_service_proposal_card_fetch_expands_past_initial_200_cap() -> None:
         RequestContext("req-big", _BOARD_A),
         Limits(),
     )
-    assert limits_seen == [200, 250]
+    assert calls_seen == [(50, 0), (50, 50), (50, 100), (50, 150), (50, 200)]
     assert "duplicate_card" in res.content
+
+
+def test_parallel_propose_and_summary_tools_are_thread_safe() -> None:
+    barrier = threading.Barrier(3, timeout=3.0)
+
+    class _ThreadSafeProvider:
+        def get_board_summary(self, board_id: str):
+            barrier.wait()
+            return BoardSummary(
+                board_id=board_id,
+                title="Sprint",
+                total_cards=1,
+                overdue_cards=0,
+                status_counts={"TODO": 1},
+                lists=(BoardListSummary("l1", "Todo", "TODO", 1),),
+            )
+
+        def search_board_cards(
+            self, board_id: str, *, limit: int = 20, offset: int = 0, **kwargs
+        ):
+            return CardSearchResult(cards=(), total_count=0, has_more=False)
+
+    registry = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=_ThreadSafeProvider(),
+        user_role="PM",
+    )
+    ctx = RequestContext("req-race", _BOARD_A)
+    lim = Limits()
+
+    def _call_summary():
+        return registry.execute("get_board_summary", "{}", ctx, lim)
+
+    def _call_propose(title: str):
+        barrier.wait()
+        return registry.execute(
+            "propose_board_action",
+            f'{{"actionType":"CREATE_CARD","summary":"Create {title}",'
+            f'"payload":{{"title":"{title}"}}}}',
+            ctx,
+            lim,
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_sum = pool.submit(_call_summary)
+        f_p1 = pool.submit(_call_propose, "Unique task alpha")
+        f_p2 = pool.submit(_call_propose, "Unique task alpha")
+        r_sum, r_p1, r_p2 = f_sum.result(), f_p1.result(), f_p2.result()
+
+    assert "Sprint" in r_sum.content
+    # Exactly one proposal succeeds; the concurrent duplicate is rejected!
+    succeeded = [r for r in (r_p1, r_p2) if r.proposed_actions]
+    rejected = [r for r in (r_p1, r_p2) if "duplicate_card" in r.content]
+    assert len(succeeded) == 1
+    assert len(rejected) == 1
+    assert succeeded[0].proposed_actions[0].client_proposal_id == "prop-1"
+
+
+def test_gemini_history_merges_consecutive_tool_responses_into_one_user_content():
+    messages = (
+        Message("user", "Check summary and cards"),
+        Message(
+            "assistant",
+            "",
+            tool_calls=(
+                ToolCall("call-1", "get_board_summary", "{}"),
+                ToolCall("call-2", "search_board_cards", '{"query":"auth"}'),
+            ),
+        ),
+        Message("tool", '{"total": 5}', tool_call_id="call-1"),
+        Message("tool", '{"cards": []}', tool_call_id="call-2"),
+    )
+    contents, _instructions = _history(messages)
+    assert len(contents) == 3
+    assert contents[0].role == "user"
+    assert contents[1].role == "model"
+    assert contents[2].role == "user"
+    assert len(contents[2].parts) == 2
+    assert contents[2].parts[0].function_response.name == "get_board_summary"
+    assert contents[2].parts[1].function_response.name == "search_board_cards"
+
+
+def test_gemini_client_reuse_across_session_turns_and_separate_asyncio_runs() -> None:
+    created_clients = []
+
+    async def _handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": "OK"}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    def _factory(**kwargs):
+        options = kwargs["http_options"].model_copy(deep=True)
+        options.client_args = {"trust_env": False}
+        options.async_client_args = {
+            "trust_env": False,
+            "transport": httpx.MockTransport(_handle),
+        }
+        client = genai.Client(**{**kwargs, "http_options": options})
+        created_clients.append(client)
+        return client
+
+    req = LlmRequest("agent", (Message("user", "Hi"),))
+
+    # 1. Multi-turn RequestLlmSession reuses a single genai.Client and closes on exit
+    provider = GeminiLlmProvider(
+        api_key="test-key", client_factory=_factory, reuse_client=True
+    )
+    with RequestLlmSession(
+        ProviderFactory("gemini", lambda: provider), budget=LlmBudget(30.0)
+    ) as session:
+        assert session.complete(req).text == "OK"
+        assert session.complete(req).text == "OK"
+        assert len(created_clients) == 1
+    assert created_clients[0]._api_client._async_httpx_client.is_closed
+
+    # 2. Separate asyncio.run() calls do NOT raise RuntimeError: Event loop is closed
+    provider2 = GeminiLlmProvider(
+        api_key="test-key", client_factory=_factory, reuse_client=True
+    )
+    assert asyncio.run(provider2.generate(req, timeout_seconds=10.0)).text == "OK"
+    assert asyncio.run(provider2.generate(req, timeout_seconds=10.0)).text == "OK"
+    provider2.close()

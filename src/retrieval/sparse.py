@@ -107,7 +107,7 @@ def search_sparse_with_stats(
             SparseHit(source=chunk, sparse_score=score)
             for chunk, score in lexical_rows
         ]
-        return SparseSearchResult(hits=hits, corpus_size=len(hits))
+        return SparseSearchResult(hits=hits, corpus_size=None)
 
     corpus = read_corpus_chunks(
         board_uuid, selected_fingerprint, limit=max_corpus_chunks + 1, storage=storage

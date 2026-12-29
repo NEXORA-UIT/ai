@@ -151,14 +151,17 @@ def build_default_tool_registry(
     github_provider: GitHubDataProvider | None = None,
     github_repos: Sequence[GitHubRepoSummary] = (),
     user_role: str | None = None,
+    proposal_embedder: object | None = None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
+    state_lock = threading.Lock()
     summary_cache: list[BoardSummary] = []
     cards_by_id: dict[str, CardSummary] = {}
     all_cards_loaded = False
     members_cache: list[tuple] = []
     proposed_count = 0
     proposed_cards: list[CardSummary] = []
+    embedding_cache: dict[str, Sequence[float]] = {}
 
     def _record_cards(cards: Sequence[CardSummary]) -> None:
         for card in cards:
@@ -189,8 +192,9 @@ def build_default_tool_registry(
             summary = board_provider.get_board_summary(ctx.board_id)
             board_id = check_board_scope(summary.board_id, ctx.board_id)
             scoped = replace(summary, board_id=board_id)
-            summary_cache.clear()
-            summary_cache.append(scoped)
+            with state_lock:
+                summary_cache.clear()
+                summary_cache.append(scoped)
             return ToolExecutionResult(
                 content=format_board_summary(
                     scoped, include_ids=(user_role in _PROPOSAL_ROLES)
@@ -217,7 +221,8 @@ def build_default_tool_registry(
                 is_overdue=parsed.get("is_overdue"),
                 limit=parsed.get("limit", 20),
             )
-            _record_cards(search_res.cards)
+            with state_lock:
+                _record_cards(search_res.cards)
             return ToolExecutionResult(
                 evidence_cards=search_res.cards,
                 is_empty_result=search_res.total_count == 0,
@@ -261,8 +266,9 @@ def build_default_tool_registry(
             except BoardContextToolError as exc:
                 return ToolExecutionResult(content=format_context_tool_error(exc))
             check_board_scope(workload.board_id, ctx.board_id)
-            members_cache.clear()
-            members_cache.append(workload.members)
+            with state_lock:
+                members_cache.clear()
+                members_cache.append(workload.members)
             return ToolExecutionResult(
                 content=format_members_workload_result(
                     workload, include_ids=(user_role in _PROPOSAL_ROLES)
@@ -431,123 +437,151 @@ def build_default_tool_registry(
             ctx: RequestContext, args: str, lim: Limits
         ) -> ToolExecutionResult:
             nonlocal all_cards_loaded, proposed_count
-            if proposed_count >= MAX_PROPOSALS_PER_TURN:
-                return ToolExecutionResult(
-                    content=format_proposal_error(
-                        ProposalValidationError(
-                            "proposal_limit_reached",
-                            f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
-                            "per turn reached.",
-                        )
-                    )
-                )
             try:
                 action_type, _summary, payload = parse_proposal_envelope(args)
             except ProposalValidationError as exc:
                 return ToolExecutionResult(content=format_proposal_error(exc))
 
-            # Fail-closed lazy context fetches for required checks.
-            if _payload_requests_list(action_type, payload) and not summary_cache:
-                if board_provider is None:
-                    return _unavailable(
-                        "Board lists are unavailable to validate target list."
-                    )
-                try:
-                    summary = board_provider.get_board_summary(ctx.board_id)
-                    board_id = check_board_scope(summary.board_id, ctx.board_id)
-                except EvidenceScopeError:
-                    raise
-                except Exception:
-                    return _unavailable(
-                        "Board lists could not be loaded to validate target list."
-                    )
-                summary_cache.append(replace(summary, board_id=board_id))
-
-            if not all_cards_loaded:
-                if board_provider is None:
-                    return _unavailable(
-                        "Board cards are unavailable to validate duplicates/snapshots."
-                    )
-                try:
-                    fetched = board_provider.search_board_cards(ctx.board_id, limit=200)
-                    if (
-                        fetched.has_more
-                        and fetched.total_count > len(fetched.cards)
-                    ):
-                        full_limit = min(fetched.total_count, 10_000)
-                        fetched = board_provider.search_board_cards(
-                            ctx.board_id, limit=full_limit
-                        )
-                except EvidenceScopeError:
-                    raise
-                except Exception:
-                    return _unavailable(
-                        "Board cards could not be loaded for proposal validation."
-                    )
-                _record_cards(fetched.cards)
-                all_cards_loaded = True
-
-            if _payload_requests_assignees(action_type, payload) and not members_cache:
-                if board_context_provider is None:
-                    return _unavailable(
-                        "Member workload data is unavailable to validate assignees."
-                    )
-                try:
-                    workload = board_context_provider.get_members_workload(ctx.board_id)
-                    check_board_scope(workload.board_id, ctx.board_id)
-                except EvidenceScopeError:
-                    raise
-                except Exception:
-                    return _unavailable(
-                        "Member workload data could not be loaded to validate "
-                        "assignees."
-                    )
-                members_cache.append(workload.members)
-
-            board_lists = summary_cache[0].lists if summary_cache else ()
-            members = members_cache[0] if members_cache else ()
-            existing_cards = tuple(cards_by_id.values())
-            duplicate_check_cards = (*existing_cards, *proposed_cards)
-
-            try:
-                action = build_proposed_action(
-                    args,
-                    proposal_index=proposed_count + 1,
-                    board_lists=board_lists,
-                    existing_cards=existing_cards,
-                    members=members,
-                    duplicate_check_cards=duplicate_check_cards,
-                )
-            except ProposalValidationError as exc:
-                return ToolExecutionResult(content=format_proposal_error(exc))
-
-            proposed_count += 1
-            if action.action_type == "CREATE_CARD":
-                proposed_cards.append(
-                    CardSummary(
-                        action.client_proposal_id,
-                        str(action.payload_json["title"]),
-                        "MEDIUM",
-                        "TODO",
-                        "",
-                    )
-                )
-            elif action.action_type == "CREATE_CARDS_BATCH":
-                for item in action.payload_json.get("items", ()):
-                    if isinstance(item, dict) and isinstance(item.get("title"), str):
-                        proposed_cards.append(
-                            CardSummary(
-                                str(item.get("clientKey") or action.client_proposal_id),
-                                item["title"],
-                                "MEDIUM",
-                                "TODO",
-                                "",
+            with state_lock:
+                if proposed_count >= MAX_PROPOSALS_PER_TURN:
+                    return ToolExecutionResult(
+                        content=format_proposal_error(
+                            ProposalValidationError(
+                                "proposal_limit_reached",
+                                f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
+                                "per turn reached.",
                             )
                         )
-            return ToolExecutionResult(
-                content=format_proposed_action_ack(action),
-                proposed_actions=(action,),
-            )
+                    )
+
+                # Fail-closed lazy context fetches for required checks.
+                if _payload_requests_list(action_type, payload) and not summary_cache:
+                    if board_provider is None:
+                        return _unavailable(
+                            "Board lists are unavailable to validate target list."
+                        )
+                    try:
+                        summary = board_provider.get_board_summary(ctx.board_id)
+                        board_id = check_board_scope(summary.board_id, ctx.board_id)
+                    except EvidenceScopeError:
+                        raise
+                    except Exception:
+                        return _unavailable(
+                            "Board lists could not be loaded to validate target list."
+                        )
+                    summary_cache.append(replace(summary, board_id=board_id))
+
+                if not all_cards_loaded:
+                    if board_provider is None:
+                        return _unavailable(
+                            "Board cards are unavailable to validate "
+                            "duplicates/snapshots."
+                        )
+                    try:
+                        page_size = 50
+                        max_pages = 20
+                        offset = 0
+                        for _ in range(max_pages):
+                            try:
+                                fetched = board_provider.search_board_cards(
+                                    ctx.board_id, limit=page_size, offset=offset
+                                )
+                            except TypeError:
+                                if offset > 0:
+                                    break
+                                fetched = board_provider.search_board_cards(
+                                    ctx.board_id, limit=page_size
+                                )
+                            before_count = len(cards_by_id)
+                            _record_cards(fetched.cards)
+                            if (
+                                not fetched.has_more
+                                or not fetched.cards
+                                or len(cards_by_id) == before_count
+                            ):
+                                break
+                            offset += len(fetched.cards)
+                    except EvidenceScopeError:
+                        raise
+                    except Exception:
+                        return _unavailable(
+                            "Board cards could not be loaded for proposal validation."
+                        )
+                    all_cards_loaded = True
+
+                if (
+                    _payload_requests_assignees(action_type, payload)
+                    and not members_cache
+                ):
+                    if board_context_provider is None:
+                        return _unavailable(
+                            "Member workload data is unavailable to validate assignees."
+                        )
+                    try:
+                        workload = board_context_provider.get_members_workload(
+                            ctx.board_id
+                        )
+                        check_board_scope(workload.board_id, ctx.board_id)
+                    except EvidenceScopeError:
+                        raise
+                    except Exception:
+                        return _unavailable(
+                            "Member workload data could not be loaded to validate "
+                            "assignees."
+                        )
+                    members_cache.append(workload.members)
+
+                board_lists = summary_cache[0].lists if summary_cache else ()
+                members = members_cache[0] if members_cache else ()
+                existing_cards = tuple(cards_by_id.values())
+                duplicate_check_cards = (*existing_cards, *proposed_cards)
+
+                try:
+                    action = build_proposed_action(
+                        args,
+                        proposal_index=proposed_count + 1,
+                        board_lists=board_lists,
+                        existing_cards=existing_cards,
+                        members=members,
+                        duplicate_check_cards=duplicate_check_cards,
+                        embedder=proposal_embedder,
+                        embedding_cache=embedding_cache,
+                    )
+                except ProposalValidationError as exc:
+                    return ToolExecutionResult(content=format_proposal_error(exc))
+
+                proposed_count += 1
+                if action.action_type == "CREATE_CARD":
+                    proposed_cards.append(
+                        CardSummary(
+                            action.client_proposal_id,
+                            str(action.payload_json["title"]),
+                            "MEDIUM",
+                            "TODO",
+                            "",
+                        )
+                    )
+                elif action.action_type == "CREATE_CARDS_BATCH":
+                    for item in action.payload_json.get("items", ()):
+                        if isinstance(item, dict) and isinstance(
+                            item.get("title"), str
+                        ):
+                            proposed_cards.append(
+                                CardSummary(
+                                    str(
+                                        item.get("clientKey")
+                                        or action.client_proposal_id
+                                    ),
+                                    item["title"],
+                                    "MEDIUM",
+                                    "TODO",
+                                    "",
+                                )
+                            )
+                return ToolExecutionResult(
+                    content=format_proposed_action_ack(action),
+                    proposed_actions=(action,),
+                )
 
         registry.register(
             PROPOSAL_TOOL_NAME,
@@ -868,6 +902,7 @@ def chat_with_agent(
             )
 
         active_model = model
+        owned_llm_session = None
         active_provider_name: str | None = None
         active_model_name: str = (
             os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
@@ -884,14 +919,13 @@ def chat_with_agent(
                     if has_proposal_tools
                     else (45.0 if has_extended_profile else 30.0)
                 )
-                active_model = SessionModel(
-                    create_llm_session(
-                        clock=clock,
-                        llm_config=llm_config,
-                        thinking_level=thinking_level,
-                        budget_seconds=budget_seconds,
-                    )
+                owned_llm_session = create_llm_session(
+                    clock=clock,
+                    llm_config=llm_config,
+                    thinking_level=thinking_level,
+                    budget_seconds=budget_seconds,
                 )
+                active_model = SessionModel(owned_llm_session)
             except LlmConfigurationError:
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
@@ -981,6 +1015,8 @@ def chat_with_agent(
         )
         return result
     finally:
+        if owned_llm_session is not None and hasattr(owned_llm_session, "close"):
+            owned_llm_session.close()
         if should_close_provider and hasattr(active_board_provider, "close"):
             active_board_provider.close()
         if should_close_context and hasattr(active_context_provider, "close"):

@@ -30,6 +30,62 @@ class RequestLlmSession:
         self._provider: AsyncLlmProvider | None = None
         self._failed = False
         self._gate = Lock()
+        self._runner: asyncio.Runner | None = None
+
+    def _run_coro(self, coro):
+        if self._runner is None:
+            self._runner = asyncio.Runner()
+            self._runner.__enter__()
+        return self._runner.run(coro)
+
+    def close(self) -> None:
+        """Close any cached provider transports and the session event loop."""
+        runner = self._runner
+        provider = self._provider
+        self._runner = None
+        try:
+            if provider is not None:
+                aclose_fn = getattr(provider, "aclose", None)
+                close_fn = getattr(provider, "close", None)
+                if callable(aclose_fn) and runner is not None:
+                    coro = aclose_fn()
+                    try:
+                        runner.run(coro)
+                    except Exception:
+                        coro.close()
+                        if callable(close_fn):
+                            close_fn()
+                elif callable(close_fn):
+                    close_fn()
+        finally:
+            if runner is not None:
+                runner.close()
+
+    def __enter__(self) -> "RequestLlmSession":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        runner = getattr(self, "_runner", None)
+        provider = getattr(self, "_provider", None)
+        self._runner = None
+        if provider is not None:
+            close_fn = getattr(provider, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+        if runner is not None:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                try:
+                    runner.close()
+                except Exception:
+                    pass
 
     def complete(self, request: LlmRequest) -> ModelReply:
         if not isinstance(request, LlmRequest):
@@ -49,7 +105,7 @@ class RequestLlmSession:
                 raise LlmUnavailableError()
             if self._factory is None:
                 raise LlmConfigurationError("missing_credentials")
-            return asyncio.run(self._complete(request))
+            return self._run_coro(self._complete(request))
         except BaseException:
             self._failed = True
             raise
@@ -82,7 +138,7 @@ class RequestLlmSession:
                 raise LlmUnavailableError()
             if self._factory is None:
                 raise LlmConfigurationError("missing_credentials")
-            return asyncio.run(
+            return self._run_coro(
                 self._complete_stream(
                     request, on_delta=on_delta, cancel_event=cancel_event
                 )
