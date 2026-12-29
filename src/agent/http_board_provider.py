@@ -143,7 +143,7 @@ class HttpBoardDataProvider(BoardDataProvider):
         """Search and filter board cards within the designated board via
         Backend Internal API.
         """
-        clamped_limit = min(max(limit, 1), 50)
+        clamped_limit = min(max(limit, 1), 200)
         params: dict[str, str] = {"limit": str(clamped_limit)}
         if offset > 0:
             params["offset"] = str(offset)

@@ -223,26 +223,31 @@ def check_duplicate_card(
     if embedder is not None and non_empty_cards:
         embed_fn = getattr(embedder, "embed_texts", None)
         if callable(embed_fn):
-            candidates = non_empty_cards[:MAX_SEMANTIC_DEDUP_CANDIDATES]
+            candidates = non_empty_cards[-MAX_SEMANTIC_DEDUP_CANDIDATES:]
             cache = embedding_cache if embedding_cache is not None else {}
             texts_to_embed: list[str] = []
-            if title not in cache:
+            keys_to_embed: list[str] = []
+            if norm_title not in cache:
                 texts_to_embed.append(title)
+                keys_to_embed.append(norm_title)
             for c in candidates:
-                if c.title not in cache and c.title not in texts_to_embed:
+                c_key = normalize_title_tokens(c.title)[0]
+                if c_key not in cache and c_key not in keys_to_embed:
                     texts_to_embed.append(c.title)
+                    keys_to_embed.append(c_key)
             try:
                 if texts_to_embed:
                     vectors = embed_fn(texts_to_embed)
                     if len(vectors) == len(texts_to_embed):
-                        for txt, vec in zip(texts_to_embed, vectors, strict=True):
-                            cache[txt] = vec
-                query_vec = cache.get(title)
+                        for key, vec in zip(keys_to_embed, vectors, strict=True):
+                            cache[key] = vec
+                query_vec = cache.get(norm_title)
                 if query_vec is not None:
                     best_card: CardSummary | None = None
                     best_sim = -1.0
                     for card in candidates:
-                        card_vec = cache.get(card.title)
+                        c_key = normalize_title_tokens(card.title)[0]
+                        card_vec = cache.get(c_key)
                         if card_vec is None:
                             continue
                         sim = _cosine_similarity(query_vec, card_vec)
@@ -703,6 +708,7 @@ def build_proposed_action(
                 raise ProposalValidationError(
                     "invalid_proposal", "Each batch item must be an object."
                 )
+            deltas_snapshot = dict(assigned_deltas)
             draft = _normalize_card_draft(
                 raw_item,
                 board_lists=board_lists,
@@ -717,6 +723,8 @@ def build_proposed_action(
                 embedding_cache=cache,
             )
             if dup is not None and severity == "hard":
+                assigned_deltas.clear()
+                assigned_deltas.update(deltas_snapshot)
                 skipped.append(
                     {
                         "title": title,

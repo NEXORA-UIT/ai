@@ -330,7 +330,7 @@ def test_search_board_cards_clamps_limit_and_serializes_false_overdue():
     board_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.params["limit"] == "50"
+        assert request.url.params["limit"] == "200"
         assert request.url.params["is_overdue"] == "false"
         return httpx.Response(200, json={"cards": [], "total_count": 0})
 

@@ -18,6 +18,53 @@ from src.retrieval.schemas import RetrievedChunk, SourceChunk
 DEFAULT_HNSW_EF_SEARCH = 100
 MAX_LEXICAL_QUERY_TOKENS = 16
 _TSQUERY_SAFE_TOKEN_RE = re.compile(r"[^\w]+", re.UNICODE)
+_LEXICAL_STOPWORDS = frozenset(
+    {
+        "cua",
+        "của",
+        "la",
+        "là",
+        "va",
+        "và",
+        "co",
+        "có",
+        "cho",
+        "voi",
+        "với",
+        "nao",
+        "nào",
+        "khi",
+        "nay",
+        "này",
+        "khong",
+        "không",
+        "duoc",
+        "được",
+        "cac",
+        "các",
+        "nhung",
+        "những",
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "of",
+        "to",
+        "in",
+        "for",
+        "on",
+        "at",
+        "a",
+        "an",
+        "and",
+        "or",
+        "what",
+        "when",
+        "how",
+        "which",
+    }
+)
 
 _SOURCE_COLUMNS = """
     dc.id, dc.document_id, d.board_id, dc.chunk_index, d.file_name,
@@ -69,16 +116,18 @@ _LEXICAL_QUERY = f"""
 def build_or_tsquery(query: str, *, max_tokens: int = MAX_LEXICAL_QUERY_TOKENS) -> str:
     """Build a safe parameterized OR tsquery string from natural-language text."""
     seen: set[str] = set()
-    safe_tokens: list[str] = []
+    all_tokens: list[str] = []
+    filtered_tokens: list[str] = []
     for raw in tokenize_lexical(query):
-        cleaned = _TSQUERY_SAFE_TOKEN_RE.sub("", raw).strip()
+        cleaned = _TSQUERY_SAFE_TOKEN_RE.sub("", raw).strip().casefold()
         if not cleaned or cleaned in seen:
             continue
         seen.add(cleaned)
-        safe_tokens.append(cleaned)
-        if len(safe_tokens) >= max_tokens:
-            break
-    return " | ".join(safe_tokens)
+        all_tokens.append(cleaned)
+        if cleaned not in _LEXICAL_STOPWORDS:
+            filtered_tokens.append(cleaned)
+    chosen = filtered_tokens if filtered_tokens else all_tokens
+    return " | ".join(chosen[:max_tokens])
 
 
 def _fetch(

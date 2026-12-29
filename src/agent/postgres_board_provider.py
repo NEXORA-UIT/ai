@@ -121,7 +121,7 @@ class PostgresBoardDataProvider(BoardDataProvider):
         limit: int = 20,
         offset: int = 0,
     ) -> CardSearchResult:
-        clamped_limit = min(max(limit, 1), 50)
+        clamped_limit = min(max(limit, 1), 200)
         clamped_offset = max(offset, 0)
         params: dict[str, object] = {
             "board_id": board_id,

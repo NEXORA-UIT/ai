@@ -40,7 +40,8 @@ class AnswerGenerationError(RuntimeError):
 class _LazyGeminiClient:
     def complete(self, prompt: GroundedPrompt) -> dict[str, object]:
         # answer_with_sources checks scope/context before invoking this boundary.
-        return SessionAnswerClient(create_llm_session()).complete(prompt)
+        with create_llm_session() as session:
+            return SessionAnswerClient(session).complete(prompt)
 
 
 def _retrieve_evidence(

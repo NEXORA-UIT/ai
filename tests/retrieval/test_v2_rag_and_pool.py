@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from google import genai
 
+from src.agent.board_context_provider import MemberWorkloadItem
 from src.agent.models import (
     BoardListSummary,
     BoardSummary,
@@ -26,8 +27,8 @@ from src.agent.proposal_tools import (
     check_duplicate_card,
     find_duplicate_card,
 )
-from src.agent.runner import Limits, Message, RequestContext, ToolCall
-from src.agent.service import build_default_tool_registry
+from src.agent.runner import Limits, Message, ModelReply, RequestContext, ToolCall
+from src.agent.service import build_default_tool_registry, chat_with_agent
 from src.embedding.config import (
     DEFAULT_DENSE_DIMENSION,
     DEFAULT_MODEL_ID,
@@ -133,6 +134,9 @@ def test_sql_lexical_search_uses_or_tsquery_for_vietnamese_without_loading_corpu
     tsq = build_or_tsquery(vi_question)
     assert " | " in tsq
     assert "deadline" in tsq
+    # Common Vietnamese stopwords are filtered out of OR tsquery
+    assert "của" not in tsq.split(" | ")
+    assert "là" not in tsq.split(" | ")
 
     result = search_sparse_with_stats(
         vi_question,
@@ -286,7 +290,7 @@ def test_semantic_duplicate_uses_dynamic_vectors_cache_and_soft_warning(
     assert "Semantic duplicate check embedder failed" in caplog.text
 
 
-def test_service_proposal_card_fetch_paginates_under_limit_50_clamp() -> None:
+def test_service_proposal_card_fetch_paginates_even_when_page0_already_cached() -> None:
     calls_seen: list[tuple[int, int]] = []
     cards_250 = tuple(
         CardSummary(f"card-{i}", f"Task number {i}", "MEDIUM", "TODO", "Backlog")
@@ -295,9 +299,13 @@ def test_service_proposal_card_fetch_paginates_under_limit_50_clamp() -> None:
 
     class _ClampedBoardProvider:
         def get_board_summary(self, board_id: str):
-            return MagicMock(
+            return BoardSummary(
                 board_id=board_id,
-                lists=(BoardListSummary("l1", "Todo", "TODO", 0),),
+                title="Sprint",
+                total_cards=250,
+                overdue_cards=0,
+                status_counts={"TODO": 250},
+                lists=(BoardListSummary("l1", "Todo", "TODO", 250),),
             )
 
         def search_board_cards(
@@ -308,8 +316,8 @@ def test_service_proposal_card_fetch_paginates_under_limit_50_clamp() -> None:
             offset: int = 0,
             **kwargs,
         ):
-            # Enforce the exact same 50-card clamp as HttpBoardDataProvider / BE
-            clamped = min(max(limit, 1), 50)
+            # Enforce the exact same 200-card clamp as HttpBoardDataProvider / BE#23
+            clamped = min(max(limit, 1), 200)
             calls_seen.append((clamped, offset))
             subset = cards_250[offset : offset + clamped]
             return CardSearchResult(
@@ -323,15 +331,129 @@ def test_service_proposal_card_fetch_paginates_under_limit_50_clamp() -> None:
         board_provider=_ClampedBoardProvider(),
         user_role="PM",
     )
+    ctx = RequestContext("req-big", _BOARD_A)
+    lim = Limits()
+    # Pre-load first 50 cards into cards_by_id via search_board_cards first;
+    # proposal pagination must NOT break early at offset=0!
+    registry.execute("search_board_cards", '{"limit": 50}', ctx, lim)
+    calls_seen.clear()
+
     res = registry.execute(
         "propose_board_action",
         '{"actionType":"CREATE_CARD","summary":"Dup",'
         '"payload":{"title":"Task number 240"}}',
-        RequestContext("req-big", _BOARD_A),
-        Limits(),
+        ctx,
+        lim,
     )
-    assert calls_seen == [(50, 0), (50, 50), (50, 100), (50, 150), (50, 200)]
+    assert calls_seen == [(200, 0), (200, 200)]
     assert "duplicate_card" in res.content
+
+
+def test_create_cards_batch_rolls_back_assigned_deltas_when_duplicate_skipped() -> None:
+    existing = [CardSummary("card-1", "Fix login bug", "HIGH", "TODO", "Backlog")]
+    member = MemberWorkloadItem(
+        user_id="user-1",
+        display_name="Alice",
+        role="MEMBER",
+        active_cards=4,
+        overdue_cards=0,
+        username="alice",
+        specialty="backend",
+        skills=("python",),
+        max_active_cards=5,
+    )
+    # Item 1 is a hard duplicate (skipped); Item 2 must still receive user-1!
+    args = (
+        '{"actionType":"CREATE_CARDS_BATCH","summary":"Batch",'
+        '"payload":{"items":['
+        '{"title":"Fix login bug","suggestedAssigneeIds":["user-1"]},'
+        '{"title":"Add payment webhook","suggestedAssigneeIds":["user-1"]}'
+        "]}}"
+    )
+    action = build_proposed_action(
+        args,
+        proposal_index=1,
+        board_lists=[BoardListSummary("l1", "Backlog", "TODO", 1)],
+        existing_cards=existing,
+        members=[member],
+    )
+    items = action.payload_json["items"]
+    assert len(items) == 1
+    assert items[0]["title"] == "Add payment webhook"
+    assert items[0]["suggestedAssigneeIds"] == ["user-1"]
+    assert not items[0].get("assignmentWarning")
+
+
+def test_chat_with_agent_wires_proposal_embedder_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        "src.persistence.board_index.board_kb_session",
+        lambda *_a, **_k: nullcontext(),
+    )
+    embedded_batches: list[list[str]] = []
+
+    class _SpyEmbedder:
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            embedded_batches.append(list(texts))
+            return [[0.95, 0.05] for _ in texts]
+
+    class _BoardProv:
+        def get_board_summary(self, board_id: str):
+            return BoardSummary(
+                board_id=board_id,
+                title="Sprint",
+                total_cards=1,
+                overdue_cards=0,
+                status_counts={"TODO": 1},
+                lists=(BoardListSummary("l1", "Todo", "TODO", 1),),
+            )
+
+        def search_board_cards(
+            self, board_id: str, *, limit: int = 20, offset: int = 0, **k
+        ):
+            return CardSearchResult(
+                cards=(
+                    CardSummary("c1", "Implement OAuth2 SSO", "HIGH", "TODO", "Todo"),
+                ),
+                total_count=1,
+                has_more=False,
+            )
+
+    class _FakeModel:
+        def __init__(self):
+            self._replies = [
+                ModelReply(
+                    tool_calls=(
+                        ToolCall(
+                            "tc-1",
+                            "propose_board_action",
+                            '{"actionType":"CREATE_CARD","summary":"Add SSO",'
+                            '"payload":{"title":"Triển khai đăng nhập một lần"}}',
+                        ),
+                    )
+                ),
+                ModelReply(text="Proposal created with duplicate warning."),
+            ]
+
+        def complete(self, messages, *, tools=None, tool=None):
+            return self._replies.pop(0)
+
+    res = chat_with_agent(
+        "Create a card for SSO login on board",
+        _BOARD_A,
+        model=_FakeModel(),
+        retriever=MagicMock(),
+        board_provider=_BoardProv(),
+        user_role="PM",
+        proposal_embedder=_SpyEmbedder(),
+    )
+    assert res.status == "answered"
+    assert len(embedded_batches) == 1
+    assert len(res.proposed_actions) == 1
+    assert "duplicateWarning" in res.proposed_actions[0].payload_json
 
 
 def test_parallel_propose_and_summary_tools_are_thread_safe() -> None:

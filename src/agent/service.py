@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import threading
@@ -442,6 +443,7 @@ def build_default_tool_registry(
             except ProposalValidationError as exc:
                 return ToolExecutionResult(content=format_proposal_error(exc))
 
+            # Check flags under lock, perform slow HTTP/DB fetches OUTSIDE state_lock.
             with state_lock:
                 if proposed_count >= MAX_PROPOSALS_PER_TURN:
                     return ToolExecutionResult(
@@ -453,83 +455,117 @@ def build_default_tool_registry(
                             )
                         )
                     )
-
-                # Fail-closed lazy context fetches for required checks.
-                if _payload_requests_list(action_type, payload) and not summary_cache:
-                    if board_provider is None:
-                        return _unavailable(
-                            "Board lists are unavailable to validate target list."
-                        )
-                    try:
-                        summary = board_provider.get_board_summary(ctx.board_id)
-                        board_id = check_board_scope(summary.board_id, ctx.board_id)
-                    except EvidenceScopeError:
-                        raise
-                    except Exception:
-                        return _unavailable(
-                            "Board lists could not be loaded to validate target list."
-                        )
-                    summary_cache.append(replace(summary, board_id=board_id))
-
-                if not all_cards_loaded:
-                    if board_provider is None:
-                        return _unavailable(
-                            "Board cards are unavailable to validate "
-                            "duplicates/snapshots."
-                        )
-                    try:
-                        page_size = 50
-                        max_pages = 20
-                        offset = 0
-                        for _ in range(max_pages):
-                            try:
-                                fetched = board_provider.search_board_cards(
-                                    ctx.board_id, limit=page_size, offset=offset
-                                )
-                            except TypeError:
-                                if offset > 0:
-                                    break
-                                fetched = board_provider.search_board_cards(
-                                    ctx.board_id, limit=page_size
-                                )
-                            before_count = len(cards_by_id)
-                            _record_cards(fetched.cards)
-                            if (
-                                not fetched.has_more
-                                or not fetched.cards
-                                or len(cards_by_id) == before_count
-                            ):
-                                break
-                            offset += len(fetched.cards)
-                    except EvidenceScopeError:
-                        raise
-                    except Exception:
-                        return _unavailable(
-                            "Board cards could not be loaded for proposal validation."
-                        )
-                    all_cards_loaded = True
-
-                if (
+                need_summary = (
+                    _payload_requests_list(action_type, payload)
+                    and not summary_cache
+                )
+                need_cards = not all_cards_loaded
+                need_members = (
                     _payload_requests_assignees(action_type, payload)
                     and not members_cache
-                ):
-                    if board_context_provider is None:
-                        return _unavailable(
-                            "Member workload data is unavailable to validate assignees."
+                )
+
+            fetched_summary: BoardSummary | None = None
+            if need_summary:
+                if board_provider is None:
+                    return _unavailable(
+                        "Board lists are unavailable to validate target list."
+                    )
+                try:
+                    summary = board_provider.get_board_summary(ctx.board_id)
+                    board_id = check_board_scope(summary.board_id, ctx.board_id)
+                    fetched_summary = replace(summary, board_id=board_id)
+                except EvidenceScopeError:
+                    raise
+                except Exception:
+                    return _unavailable(
+                        "Board lists could not be loaded to validate target list."
+                    )
+
+            fetched_cards_all: list[CardSummary] = []
+            if need_cards:
+                if board_provider is None:
+                    return _unavailable(
+                        "Board cards are unavailable to validate "
+                        "duplicates/snapshots."
+                    )
+                try:
+                    sig = inspect.signature(board_provider.search_board_cards)
+                    supports_offset = "offset" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                    page_size = 200
+                    max_pages = 20
+                    offset = 0
+                    seen_page_ids: set[str] = set()
+                    for _ in range(max_pages):
+                        if supports_offset:
+                            fetched = board_provider.search_board_cards(
+                                ctx.board_id, limit=page_size, offset=offset
+                            )
+                        else:
+                            fetched = board_provider.search_board_cards(
+                                ctx.board_id, limit=page_size
+                            )
+                        new_cards = [
+                            c for c in fetched.cards if c.id not in seen_page_ids
+                        ]
+                        for c in new_cards:
+                            seen_page_ids.add(c.id)
+                            fetched_cards_all.append(c)
+                        if (
+                            not supports_offset
+                            or not fetched.has_more
+                            or not new_cards
+                        ):
+                            break
+                        offset += len(fetched.cards)
+                except EvidenceScopeError:
+                    raise
+                except Exception:
+                    return _unavailable(
+                        "Board cards could not be loaded for proposal validation."
+                    )
+
+            fetched_members: tuple | None = None
+            if need_members:
+                if board_context_provider is None:
+                    return _unavailable(
+                        "Member workload data is unavailable to validate assignees."
+                    )
+                try:
+                    workload = board_context_provider.get_members_workload(
+                        ctx.board_id
+                    )
+                    check_board_scope(workload.board_id, ctx.board_id)
+                    fetched_members = workload.members
+                except EvidenceScopeError:
+                    raise
+                except Exception:
+                    return _unavailable(
+                        "Member workload data could not be loaded to validate "
+                        "assignees."
+                    )
+
+            with state_lock:
+                if proposed_count >= MAX_PROPOSALS_PER_TURN:
+                    return ToolExecutionResult(
+                        content=format_proposal_error(
+                            ProposalValidationError(
+                                "proposal_limit_reached",
+                                f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
+                                "per turn reached.",
+                            )
                         )
-                    try:
-                        workload = board_context_provider.get_members_workload(
-                            ctx.board_id
-                        )
-                        check_board_scope(workload.board_id, ctx.board_id)
-                    except EvidenceScopeError:
-                        raise
-                    except Exception:
-                        return _unavailable(
-                            "Member workload data could not be loaded to validate "
-                            "assignees."
-                        )
-                    members_cache.append(workload.members)
+                    )
+                if fetched_summary is not None and not summary_cache:
+                    summary_cache.append(fetched_summary)
+                if need_cards and not all_cards_loaded:
+                    _record_cards(fetched_cards_all)
+                    all_cards_loaded = True
+                if fetched_members is not None and not members_cache:
+                    members_cache.append(fetched_members)
 
                 board_lists = summary_cache[0].lists if summary_cache else ()
                 members = members_cache[0] if members_cache else ()
@@ -782,6 +818,15 @@ def serialize_run_result_payload(
     return payload
 
 
+class _LazyProposalEmbedder:
+    """Defer loading the default embedder until semantic dedup actually runs."""
+
+    def embed_texts(self, texts: Sequence[str]):
+        from src.retrieval.dense import get_default_embedder
+
+        return get_default_embedder().embed_texts(list(texts))
+
+
 @board_kb_operation
 def chat_with_agent(
     question: str,
@@ -804,6 +849,7 @@ def chat_with_agent(
     clock: Callable[[], float] = time.monotonic,
     on_event: Callable[[str, dict[str, object]], None] | None = None,
     cancel_event: threading.Event | None = None,
+    proposal_embedder: object | None = None,
 ) -> RunResult:
     """Run bounded Agent chat against authorized Board and optional GitHub tools."""
     if not isinstance(question, str) or not question.strip():
@@ -841,6 +887,7 @@ def chat_with_agent(
         active_github_provider = _resolve_github_provider()
         should_close_github = active_github_provider is not None
 
+    owned_llm_session = None
     try:
         active_github_repos: tuple[GitHubRepoSummary, ...] = ()
         if (
@@ -892,6 +939,11 @@ def chat_with_agent(
             or active_context_provider is not None
             or has_github_tools
         ):
+            effective_proposal_embedder = (
+                proposal_embedder
+                if proposal_embedder is not None
+                else (_LazyProposalEmbedder() if has_proposal_tools else None)
+            )
             active_registry = build_default_tool_registry(
                 retriever=active_retriever,
                 board_provider=active_board_provider,
@@ -899,6 +951,7 @@ def chat_with_agent(
                 github_provider=active_github_provider if has_github_tools else None,
                 github_repos=active_github_repos,
                 user_role=user_role,
+                proposal_embedder=effective_proposal_embedder,
             )
 
         active_model = model
