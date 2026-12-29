@@ -23,6 +23,7 @@ MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_CHARS = 4_000
 MAX_RATIONALE_CHARS = 1_000
 DUPLICATE_JACCARD_THRESHOLD = 0.85
+DUPLICATE_SEMANTIC_THRESHOLD = 0.82
 
 VALID_ACTION_TYPES: tuple[str, ...] = (
     "CREATE_CARD",
@@ -121,30 +122,107 @@ def proposal_tool_schema() -> dict[str, object]:
     }
 
 
+_CANONICAL_SYNONYMS: dict[str, str] = {
+    "sua": "fix",
+    "khac": "fix",
+    "loi": "bug",
+    "error": "bug",
+    "issue": "bug",
+    "dang": "login",
+    "nhap": "login",
+    "signin": "login",
+    "auth": "authentication",
+    "xac": "authentication",
+    "thuc": "authentication",
+    "them": "add",
+    "tao": "create",
+    "implement": "add",
+    "build": "create",
+    "cap": "update",
+    "nhat": "update",
+    "xoa": "delete",
+    "remove": "delete",
+    "kiem": "test",
+    "thu": "test",
+    "trien": "implement",
+    "khai": "implement",
+}
+
+
+def _strip_diacritics(text: str) -> str:
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+
+
 def normalize_title_tokens(title: str) -> tuple[str, frozenset[str]]:
-    cleaned = _NON_WORD_RE.sub(" ", title.casefold()).strip()
-    tokens = frozenset(part for part in cleaned.split() if part)
-    return cleaned, tokens
+    folded = _strip_diacritics(title).casefold()
+    cleaned = _NON_WORD_RE.sub(" ", folded).strip()
+    raw_tokens = [part for part in cleaned.split() if part]
+    canonical = frozenset(_CANONICAL_SYNONYMS.get(tok, tok) for tok in raw_tokens)
+    return cleaned, canonical
+
+
+def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
+    if len(vec_a) != len(vec_b) or not vec_a:
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
 
 
 def find_duplicate_card(
-    title: str, existing_cards: Sequence[CardSummary]
+    title: str,
+    existing_cards: Sequence[CardSummary],
+    *,
+    embedder: Any | None = None,
+    semantic_threshold: float = DUPLICATE_SEMANTIC_THRESHOLD,
 ) -> CardSummary | None:
     norm_title, tokens = normalize_title_tokens(title)
     if not norm_title:
         return None
+    non_empty_cards: list[CardSummary] = []
     for card in existing_cards:
         other_norm, other_tokens = normalize_title_tokens(card.title)
         if not other_norm:
             continue
+        non_empty_cards.append(card)
         if norm_title == other_norm:
             return card
         if tokens and other_tokens:
-            union = tokens | other_tokens
-            if union and (len(tokens & other_tokens) / len(union)) >= (
-                DUPLICATE_JACCARD_THRESHOLD
+            intersection = len(tokens & other_tokens)
+            union = len(tokens | other_tokens)
+            jaccard = intersection / union if union else 0.0
+            containment = intersection / min(len(tokens), len(other_tokens))
+            if jaccard >= 0.65 or (
+                intersection >= 2 and containment >= DUPLICATE_JACCARD_THRESHOLD
             ):
                 return card
+
+    if embedder is not None and non_empty_cards:
+        embed_fn = getattr(embedder, "embed_texts", None)
+        if callable(embed_fn):
+            try:
+                vectors = embed_fn([title, *(c.title for c in non_empty_cards)])
+                if len(vectors) == len(non_empty_cards) + 1:
+                    query_vec = vectors[0]
+                    best_card: CardSummary | None = None
+                    best_sim = -1.0
+                    for card, card_vec in zip(
+                        non_empty_cards, vectors[1:], strict=True
+                    ):
+                        sim = _cosine_similarity(query_vec, card_vec)
+                        if sim > best_sim:
+                            best_sim = sim
+                            best_card = card
+                    if best_card is not None and best_sim >= semantic_threshold:
+                        return best_card
+            except Exception:
+                pass
     return None
 
 
@@ -519,6 +597,7 @@ def build_proposed_action(
     existing_cards: Sequence[CardSummary],
     members: Sequence[MemberWorkloadItem],
     duplicate_check_cards: Sequence[CardSummary] | None = None,
+    embedder: Any | None = None,
 ) -> ProposedAction:
     action_type, summary, payload = parse_proposal_envelope(arguments)
     client_proposal_id = f"prop-{proposal_index}"
@@ -528,7 +607,7 @@ def build_proposed_action(
 
     if action_type == "CREATE_CARD":
         draft = _normalize_card_draft(payload, board_lists=board_lists, members=members)
-        dup = find_duplicate_card(str(draft["title"]), dup_pool)
+        dup = find_duplicate_card(str(draft["title"]), dup_pool, embedder=embedder)
         if dup is not None:
             raise ProposalValidationError(
                 "duplicate_card",
@@ -565,7 +644,7 @@ def build_proposed_action(
                 required=True,
             )
             assert draft_title is not None
-            dup = find_duplicate_card(draft_title, seen_batch_cards)
+            dup = find_duplicate_card(draft_title, seen_batch_cards, embedder=embedder)
             if dup is not None:
                 skipped.append(
                     {
@@ -582,7 +661,7 @@ def build_proposed_action(
                 assigned_deltas=assigned_deltas,
             )
             title = str(draft["title"])
-            dup = find_duplicate_card(title, seen_batch_cards)
+            dup = find_duplicate_card(title, seen_batch_cards, embedder=embedder)
             if dup is not None:
                 skipped.append(
                     {

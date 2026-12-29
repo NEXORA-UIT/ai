@@ -8,7 +8,7 @@ from uuid import UUID
 from pgvector import Vector
 
 from src.documents.status import DocumentStatus
-from src.persistence.postgres import ConnectionProvider, connect_pgvector
+from src.persistence.postgres import ConnectionProvider, open_connection
 from src.retrieval.metadata import EmbeddingFingerprint
 from src.retrieval.schemas import RetrievedChunk, SourceChunk
 
@@ -45,6 +45,19 @@ _CORPUS_QUERY = f"""
     LIMIT %(corpus_limit)s;
 """
 
+_LEXICAL_QUERY = f"""
+    SELECT {_SOURCE_COLUMNS},
+           ts_rank_cd(
+               to_tsvector('simple', coalesce(dc.content, '')),
+               plainto_tsquery('simple', %(query_text)s)
+           ) AS lexical_score
+    {_ELIGIBLE_CHUNKS}
+      AND to_tsvector('simple', coalesce(dc.content, ''))
+          @@ plainto_tsquery('simple', %(query_text)s)
+    ORDER BY lexical_score DESC, dc.id ASC
+    LIMIT %(top_k)s;
+"""
+
 
 def _fetch(
     query: str,
@@ -53,8 +66,7 @@ def _fetch(
     storage: ConnectionProvider | None,
     **params: object,
 ) -> list[tuple[Any, ...]]:
-    connection = storage.get_connection() if storage is not None else connect_pgvector()
-    try:
+    with open_connection(storage) as connection:
         with connection, connection.cursor() as cursor:
             cursor.execute(
                 query,
@@ -70,8 +82,6 @@ def _fetch(
                 },
             )
             return cursor.fetchall()
-    finally:
-        connection.close()
 
 
 def _source_fields(row: Sequence[Any]) -> dict[str, Any]:
@@ -132,3 +142,26 @@ def read_corpus_chunks(
 ) -> list[SourceChunk]:
     rows = _fetch(_CORPUS_QUERY, board_id, fingerprint, storage, corpus_limit=limit)
     return [SourceChunk(**_source_fields(row)) for row in rows]
+
+
+def read_lexical_chunks(
+    board_id: UUID,
+    fingerprint: EmbeddingFingerprint,
+    query: str,
+    *,
+    top_k: int,
+    storage: ConnectionProvider | None,
+) -> list[tuple[SourceChunk, float]]:
+    """SQL-native full-text search using the GIN tsvector index on document_chunks."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    rows = _fetch(
+        _LEXICAL_QUERY,
+        board_id,
+        fingerprint,
+        storage,
+        query_text=cleaned,
+        top_k=top_k,
+    )
+    return [(SourceChunk(**_source_fields(row[:-1])), float(row[-1])) for row in rows]

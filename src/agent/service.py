@@ -469,7 +469,15 @@ def build_default_tool_registry(
                         "Board cards are unavailable to validate duplicates/snapshots."
                     )
                 try:
-                    fetched = board_provider.search_board_cards(ctx.board_id, limit=50)
+                    fetched = board_provider.search_board_cards(ctx.board_id, limit=200)
+                    if (
+                        fetched.has_more
+                        and fetched.total_count > len(fetched.cards)
+                    ):
+                        full_limit = min(fetched.total_count, 10_000)
+                        fetched = board_provider.search_board_cards(
+                            ctx.board_id, limit=full_limit
+                        )
                 except EvidenceScopeError:
                     raise
                 except Exception:

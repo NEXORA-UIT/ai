@@ -11,7 +11,8 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -29,7 +30,7 @@ from src.persistence.errors import (
     StorageError,
     StorageValidationError,
 )
-from src.persistence.postgres import connect_pgvector
+from src.persistence.postgres import connect_pgvector, connection_context
 from src.retrieval.metadata import DEFAULT_EMBEDDING_FINGERPRINT
 
 if TYPE_CHECKING:
@@ -168,6 +169,15 @@ class DocumentStorage:
         return connect_pgvector(
             database_url=self._database_url, connection_factory=self._connection_factory
         )
+
+    @contextmanager
+    def connection(self) -> Iterator[psycopg.Connection]:
+        """Borrow a pooled psycopg connection when no custom factory is supplied."""
+        with connection_context(
+            database_url=self._database_url,
+            connection_factory=self._connection_factory,
+        ) as conn:
+            yield conn
 
     def claim_or_create_document(
         self,

@@ -238,13 +238,26 @@ def test_duplicate_call_id_after_success_does_not_retrieve_twice():
     assert len(retriever.calls) == 1
 
 
-@pytest.mark.parametrize("second_id", ["call-1", "call-2"])
-def test_multiple_calls_rejected_before_any_retrieval(second_id):
-    calls = search().tool_calls + search(call_id=second_id).tool_calls
-    model = FakeModel(ModelReply(tool_calls=calls))
+def test_parallel_calls_execute_distinct_queries_and_reject_duplicate_ids():
+    dup_calls = search().tool_calls + search(call_id="call-1").tool_calls
+    model = FakeModel(ModelReply(tool_calls=dup_calls))
     retriever = FakeRetriever()
-    assert_stopped(execute(model, retriever), "protocol_error", "multiple_tool_calls")
+    assert_stopped(execute(model, retriever), "protocol_error", "duplicate_call_id")
     assert not retriever.calls
+
+    parallel_calls = search("first query", call_id="call-1").tool_calls + search(
+        "second query", call_id="call-2"
+    ).tool_calls
+    model2 = FakeModel(
+        ModelReply(tool_calls=parallel_calls), ModelReply(text="Done [S1].")
+    )
+    retriever2 = FakeRetriever(
+        (CHUNK,),
+        (replace(CHUNK, chunk_id="chunk-2"),),
+    )
+    res = execute(model2, retriever2)
+    assert res.status == "answered"
+    assert len(retriever2.calls) == 2
 
 
 def test_empty_retrieval_stops_without_generation():

@@ -225,10 +225,10 @@ def test_facade_deduplicates_dense_and_sparse_matches(
         (" \t ", _BOARD_A, 1, 1),
         ("question", "not-a-uuid", 1, 1),
         ("question", _BOARD_A, 0, 1),
-        ("question", _BOARD_A, 6, 6),
+        ("question", _BOARD_A, 16, 16),
         ("question", _BOARD_A, True, 1),
         ("question", _BOARD_A, 2, 1),
-        ("question", _BOARD_A, 1, 21),
+        ("question", _BOARD_A, 1, 41),
         ("question", _BOARD_A, 1, True),
     ],
 )

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from src.persistence.board_index import board_kb_operation
+from src.persistence.document_storage import DocumentStorage
 from src.persistence.postgres import ConnectionProvider
 from src.retrieval.config import DEFAULT_CANDIDATE_K, MAX_CANDIDATE_K
 from src.retrieval.dense import embed_query, get_default_embedder, search_by_vector
@@ -54,6 +55,7 @@ def search_candidates(
     include_sparse: bool = True,
     embedder: Embedder | None = None,
     storage: ConnectionProvider | None = None,
+    use_sql_lexical: bool | None = None,
 ) -> CandidateSearch:
     """Embed once and retrieve candidates and measurements for enabled channels."""
     board_uuid = _validate_inputs(question, board_id, candidate_k)
@@ -74,13 +76,23 @@ def search_candidates(
     if not include_sparse:
         return CandidateSearch(HybridCandidates(dense=dense_hits, sparse=[]), timings)
 
+    sql_lexical = (
+        (storage is None or isinstance(storage, DocumentStorage))
+        if use_sql_lexical is None
+        else use_sql_lexical
+    )
     started = perf_counter()
+    sparse_kwargs: dict[str, object] = {
+        "top_k": candidate_k,
+        "fingerprint": fingerprint,
+        "storage": storage,
+    }
+    if sql_lexical:
+        sparse_kwargs["use_sql_lexical"] = True
     sparse = search_sparse_with_stats(
         question,
         board_uuid,
-        top_k=candidate_k,
-        fingerprint=fingerprint,
-        storage=storage,
+        **sparse_kwargs,  # type: ignore[arg-type]
     )
     timings["bm25"] = (perf_counter() - started) * 1000
     return CandidateSearch(

@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
@@ -177,7 +178,6 @@ def _strip_citation_labels(text: str) -> str:
         text,
     )
 
-
 _CASUAL_GREETING_RE = re.compile(
     r"(?i)^\s*(?:ch[aà]o|xin ch[aà]o|hello|hi|hey|yo|konnichiwa|ohayo|"
     r"c[aả]m [oơ]n|thanks?|thank you|bye|t[aạ]m bi[eệ]t)\b"
@@ -189,8 +189,7 @@ _BOARD_KEYWORDS_RE = re.compile(
     r"project|status|report|plan|bug|issue|blocker|backlog|milestone|late|delay|"
     r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh\s*vi[eê]n|"
     r"doc|document|t[aà]i\s*li[eệ]u|github|repo|commit|pr|pull\s*request|"
-    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|"
-    r"ti[eế]n\s*[đd][oộ])\b)"
+    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|ti[eế]n\s*[đd][oộ])\b)"
 )
 
 
@@ -263,6 +262,7 @@ class ModelIncompleteError(RuntimeError):
 class Limits:
     max_model_calls: int = 5
     max_tool_calls: int = 3
+    max_parallel_tool_calls: int = 3
     max_corrections: int = 1
     max_query_chars: int = 2000
     max_chunks: int = 5
@@ -273,6 +273,7 @@ class Limits:
         for name in (
             "max_model_calls",
             "max_tool_calls",
+            "max_parallel_tool_calls",
             "max_query_chars",
             "max_chunks",
             "max_context_chars",
@@ -561,6 +562,7 @@ def run(
     github_evidence = evidence.github
     context_chars = 0
     model_calls = tool_calls = corrections = 0
+
     total_prompt_tokens = 0
     total_completion_tokens = 0
     total_tokens_sum = 0
@@ -573,7 +575,8 @@ def run(
         return UsageMetrics(
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
-            total_tokens=total_tokens_sum,
+            total_tokens=total_tokens_sum
+            or (total_prompt_tokens + total_completion_tokens),
             thoughts_tokens=total_thoughts_tokens,
             is_estimated=False,
         )
@@ -726,189 +729,319 @@ def run(
                 usage=current_usage(),
             )
 
-        if len(reply.tool_calls) != 1:
-            return stop("protocol_error", "multiple_tool_calls")
-        call = reply.tool_calls[0]
-        if not isinstance(call, ToolCall):
-            return stop("protocol_error", "invalid_tool_call")
-        if not isinstance(call.call_id, str) or not call.call_id.strip():
-            return stop("protocol_error", "missing_call_id")
-        if call.call_id in seen_ids:
-            return stop("protocol_error", "duplicate_call_id")
-        seen_ids.add(call.call_id)
+        if len(reply.tool_calls) < 1:
+            return stop("protocol_error", "empty_tool_calls")
+        validated_calls: list[ToolCall] = []
+        for call in reply.tool_calls:
+            if not isinstance(call, ToolCall):
+                return stop("protocol_error", "invalid_tool_call")
+            if not isinstance(call.call_id, str) or not call.call_id.strip():
+                return stop("protocol_error", "missing_call_id")
+            if call.call_id in seen_ids:
+                return stop("protocol_error", "duplicate_call_id")
+            seen_ids.add(call.call_id)
+            validated_calls.append(call)
+
+        if len(validated_calls) > limits.max_parallel_tool_calls:
+            return stop("budget_exhausted", "tool_call_limit")
+
         messages.append(
             Message(
                 "assistant",
                 reply.text,
-                (call,),
+                tuple(validated_calls),
                 provider_items=reply.provider_items,
             )
         )
 
-        call_key = (call.name, _normalize_arguments(call.arguments))
-        if call_key in seen_calls:
-            return stop("budget_exhausted", "repeated_query")
-        if tool_calls >= limits.max_tool_calls:
-            return stop("budget_exhausted", "tool_call_limit")
-        if clock() >= deadline:
-            return stop("budget_exhausted", "deadline_exceeded")
-
         if tool_registry is not None:
-            if not tool_registry.has_tool(call.name):
-                if corrections >= limits.max_corrections:
-                    return stop("invalid_tool")
-                corrections += 1
-                messages.append(
-                    Message(
-                        "tool",
-                        json.dumps({"error": "invalid_tool"}),
-                        tool_call_id=call.call_id,
-                    )
-                )
-                continue
+            # Pre-validate batch calls before bounded concurrent execution.
+            batch_keys: set[tuple[str, str]] = set()
+            plan: list[tuple[ToolCall, tuple[str, str] | None, str | None]] = []
+            planned_execs = 0
+            for call in validated_calls:
+                call_key = (call.name, _normalize_arguments(call.arguments))
+                if call_key in seen_calls or call_key in batch_keys:
+                    return stop("budget_exhausted", "repeated_query")
+                if tool_calls + planned_execs >= limits.max_tool_calls:
+                    return stop("budget_exhausted", "tool_call_limit")
+                if clock() >= deadline:
+                    return stop("budget_exhausted", "deadline_exceeded")
+                if not tool_registry.has_tool(call.name):
+                    if corrections >= limits.max_corrections:
+                        return stop("invalid_tool")
+                    corrections += 1
+                    plan.append((call, None, "invalid_tool"))
+                else:
+                    batch_keys.add(call_key)
+                    planned_execs += 1
+                    plan.append((call, call_key, None))
 
-            emit("tool", {"tool": call.name, "status": "started"})
-            try:
-                tool_res = tool_registry.execute(
-                    call.name, call.arguments, context, limits
-                )
-                content = tool_res.content
-                if call.name == TOOL_NAME or tool_res.evidence_chunks:
-                    payload = evidence.add_documents(tool_res.evidence_chunks)
-                    if tool_res.evidence_chunks and not payload and not doc_evidence:
-                        emit("tool", {"tool": call.name, "status": "error"})
-                        return stop("insufficient_evidence", "context_budget")
-                    content = json.dumps({"chunks": payload})
-                elif tool_res.card_search_result is not None or tool_res.evidence_cards:
-                    search_result = tool_res.card_search_result or CardSearchResult(
-                        tool_res.evidence_cards, len(tool_res.evidence_cards), False
+            executable = [item for item in plan if item[2] is None]
+            results_map: dict[str, tuple[object | None, Exception | None]] = {}
+
+            def _run_registry_call(
+                c: ToolCall,
+            ) -> tuple[object | None, Exception | None]:
+                try:
+                    return (
+                        tool_registry.execute(c.name, c.arguments, context, limits),
+                        None,
                     )
-                    content = evidence.add_cards(
-                        search_result, include_ids=(user_role in ("OWNER", "PM"))
+                except Exception as err:
+                    return None, err
+
+            for call, _, _ in executable:
+                emit("tool", {"tool": call.name, "status": "started"})
+
+            if len(executable) > 1:
+                workers = min(len(executable), limits.max_parallel_tool_calls)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [
+                        (call.call_id, pool.submit(_run_registry_call, call))
+                        for call, _, _ in executable
+                    ]
+                    for cid, fut in futures:
+                        assert cid is not None
+                        results_map[cid] = fut.result()
+            elif len(executable) == 1:
+                only_call = executable[0][0]
+                assert only_call.call_id is not None
+                results_map[only_call.call_id] = _run_registry_call(only_call)
+
+            for call, call_key, pre_error in plan:
+                if pre_error is not None:
+                    messages.append(
+                        Message(
+                            "tool",
+                            json.dumps({"error": pre_error}),
+                            tool_call_id=call.call_id,
+                        )
                     )
-                elif tool_res.evidence_github:
-                    content = evidence.add_github(
-                        tool_res.evidence_github, tool_res.github_formatter
-                    )
-                elif tool_res.proposed_actions:
-                    evidence.add_proposals(tool_res.proposed_actions)
-                    if content:
+                    continue
+
+                assert call.call_id is not None
+                assert call_key is not None
+                tool_res, exc = results_map[call.call_id]
+                if exc is not None:
+                    emit("tool", {"tool": call.name, "status": "error"})
+                    if isinstance(exc, InvalidArguments):
+                        if corrections >= limits.max_corrections:
+                            return stop("invalid_arguments")
+                        corrections += 1
+                        messages.append(
+                            Message(
+                                "tool",
+                                json.dumps({"error": "invalid_arguments"}),
+                                tool_call_id=call.call_id,
+                            )
+                        )
+                        continue
+                    if isinstance(exc, TimeoutError):
+                        return stop("retrieval_timeout")
+                    if isinstance(exc, EvidenceScopeError):
+                        return stop("evidence_scope_error")
+                    return stop("retrieval_error")
+
+                try:
+                    content = tool_res.content
+                    if call.name == TOOL_NAME or tool_res.evidence_chunks:
+                        payload = evidence.add_documents(tool_res.evidence_chunks)
+                        if (
+                            tool_res.evidence_chunks
+                            and not payload
+                            and not doc_evidence
+                        ):
+                            emit("tool", {"tool": call.name, "status": "error"})
+                            return stop("insufficient_evidence", "context_budget")
+                        content = json.dumps({"chunks": payload})
+                    elif (
+                        tool_res.card_search_result is not None
+                        or tool_res.evidence_cards
+                    ):
+                        search_result = (
+                            tool_res.card_search_result
+                            or CardSearchResult(
+                                tool_res.evidence_cards,
+                                len(tool_res.evidence_cards),
+                                False,
+                            )
+                        )
+                        content = evidence.add_cards(
+                            search_result, include_ids=(user_role in ("OWNER", "PM"))
+                        )
+                    elif tool_res.evidence_github:
+                        content = evidence.add_github(
+                            tool_res.evidence_github, tool_res.github_formatter
+                        )
+                    elif tool_res.proposed_actions:
+                        evidence.add_proposals(tool_res.proposed_actions)
+                        if content:
+                            content = evidence.bound_text(content)
+                    elif content:
                         content = evidence.bound_text(content)
-                elif content:
-                    content = evidence.bound_text(content)
-            except InvalidArguments:
-                emit("tool", {"tool": call.name, "status": "error"})
-                if corrections >= limits.max_corrections:
-                    return stop("invalid_arguments")
-                corrections += 1
-                messages.append(
-                    Message(
-                        "tool",
-                        json.dumps({"error": "invalid_arguments"}),
-                        tool_call_id=call.call_id,
-                    )
-                )
-                continue
-            except TimeoutError:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("retrieval_timeout")
-            except EvidenceScopeError:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("evidence_scope_error")
-            except Exception:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("retrieval_error")
+                except TimeoutError:
+                    emit("tool", {"tool": call.name, "status": "error"})
+                    return stop("retrieval_timeout")
+                except EvidenceScopeError:
+                    emit("tool", {"tool": call.name, "status": "error"})
+                    return stop("evidence_scope_error")
+                except Exception:
+                    emit("tool", {"tool": call.name, "status": "error"})
+                    return stop("retrieval_error")
 
-            emit("tool", {"tool": call.name, "status": "completed"})
-            seen_calls.add(call_key)
-            tool_calls += 1
-            tools_executed.add(call.name)
+                emit("tool", {"tool": call.name, "status": "completed"})
+                seen_calls.add(call_key)
+                tool_calls += 1
+                tools_executed.add(call.name)
 
-            messages.append(Message("tool", content, tool_call_id=call.call_id))
+                messages.append(Message("tool", content, tool_call_id=call.call_id))
         else:
             assert retriever is not None
-            error = "invalid_tool" if call.name != TOOL_NAME else None
-            query = ""
-            if error is None:
+            batch_keys_r: set[tuple[str, str]] = set()
+            batch_queries_r: set[str] = set()
+            plan_r: list[tuple[ToolCall, tuple[str, str] | None, str, str | None]] = []
+            planned_execs_r = 0
+            deferred_stop_r: tuple[str, str] | None = None
+            for call in validated_calls:
+                call_key = (call.name, _normalize_arguments(call.arguments))
+                if call_key in seen_calls or call_key in batch_keys_r:
+                    deferred_stop_r = ("budget_exhausted", "repeated_query")
+                    break
+                if tool_calls + planned_execs_r >= limits.max_tool_calls:
+                    deferred_stop_r = ("budget_exhausted", "tool_call_limit")
+                    break
+                if clock() >= deadline:
+                    deferred_stop_r = ("budget_exhausted", "deadline_exceeded")
+                    break
+                error = "invalid_tool" if call.name != TOOL_NAME else None
+                query = ""
+                if error is None:
+                    try:
+                        query = validate_query(
+                            call.arguments, max_query_chars=limits.max_query_chars
+                        )
+                    except InvalidArguments:
+                        error = "invalid_arguments"
+                if error:
+                    if corrections >= limits.max_corrections:
+                        deferred_stop_r = (error, error)
+                        break
+                    corrections += 1
+                    plan_r.append((call, None, "", error))
+                    continue
+                normalized_query = " ".join(query.casefold().split())
+                if (
+                    normalized_query in seen_queries
+                    or normalized_query in batch_queries_r
+                ):
+                    deferred_stop_r = ("budget_exhausted", "repeated_query")
+                    break
+                batch_keys_r.add(call_key)
+                batch_queries_r.add(normalized_query)
+                planned_execs_r += 1
+                plan_r.append((call, call_key, query, None))
+
+            executable_r = [item for item in plan_r if item[3] is None]
+            results_r: dict[
+                str, tuple[tuple[EvidenceChunk, ...] | None, Exception | None]
+            ] = {}
+
+            def _run_retriever_call(
+                q: str,
+            ) -> tuple[tuple[EvidenceChunk, ...] | None, Exception | None]:
                 try:
-                    query = validate_query(
-                        call.arguments, max_query_chars=limits.max_query_chars
+                    chunks_out = tuple(
+                        retriever.search(
+                            q,
+                            board_id=context.board_id,
+                            top_k=limits.max_chunks,
+                        )
                     )
-                except InvalidArguments:
-                    error = "invalid_arguments"
-            if error:
-                if corrections >= limits.max_corrections:
-                    return stop(error)
-                corrections += 1
+                    for chunk in chunks_out:
+                        _check_evidence(chunk, context.board_id)
+                    return chunks_out, None
+                except Exception as err:
+                    return None, err
+
+            for call, _, _, _ in executable_r:
+                emit("tool", {"tool": call.name, "status": "started"})
+
+            if len(executable_r) > 1:
+                workers = min(len(executable_r), limits.max_parallel_tool_calls)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures_r = [
+                        (call.call_id, pool.submit(_run_retriever_call, q))
+                        for call, _, q, _ in executable_r
+                    ]
+                    for cid, fut in futures_r:
+                        assert cid is not None
+                        results_r[cid] = fut.result()
+            elif len(executable_r) == 1:
+                only_call, _, only_q, _ = executable_r[0]
+                assert only_call.call_id is not None
+                results_r[only_call.call_id] = _run_retriever_call(only_q)
+
+            for call, call_key, query, pre_error in plan_r:
+                if pre_error is not None:
+                    messages.append(
+                        Message(
+                            "tool",
+                            json.dumps({"error": pre_error}),
+                            tool_call_id=call.call_id,
+                        )
+                    )
+                    continue
+                assert call.call_id is not None
+                assert call_key is not None
+                seen_calls.add(call_key)
+                seen_queries.add(" ".join(query.casefold().split()))
+                tool_calls += 1
+                tools_executed.add(call.name)
+
+                chunks, exc = results_r[call.call_id]
+                if exc is not None:
+                    emit("tool", {"tool": call.name, "status": "error"})
+                    if isinstance(exc, TimeoutError):
+                        return stop("retrieval_timeout")
+                    if isinstance(exc, EvidenceScopeError):
+                        return stop("evidence_scope_error")
+                    return stop("retrieval_error")
+
+                assert chunks is not None
+                emit("tool", {"tool": call.name, "status": "completed"})
+
+                if clock() >= deadline:
+                    return stop("budget_exhausted", "deadline_exceeded")
+                if not chunks and not doc_evidence:
+                    return stop("insufficient_evidence")
+
+                payload = []
+                for chunk in chunks:
+                    if len(doc_evidence) >= limits.max_chunks:
+                        break
+                    if context_chars + len(chunk.content) > limits.max_context_chars:
+                        continue
+                    label = f"S{len(doc_evidence) + 1}"
+                    doc_evidence[label] = _build_document_citation(label, chunk)
+                    context_chars += len(chunk.content)
+                    payload.append(
+                        {
+                            "label": f"[{label}]",
+                            "content": chunk.content,
+                            "document_id": chunk.document_id,
+                            "chunk_id": chunk.chunk_id,
+                            "page_number": chunk.page_number,
+                        }
+                    )
+                if not payload and not doc_evidence:
+                    return stop("insufficient_evidence", "context_budget")
                 messages.append(
                     Message(
                         "tool",
-                        json.dumps({"error": error}),
+                        json.dumps({"chunks": payload}),
                         tool_call_id=call.call_id,
                     )
                 )
-                continue
-
-            normalized_query = " ".join(query.casefold().split())
-            if normalized_query in seen_queries:
-                return stop("budget_exhausted", "repeated_query")
-
-            seen_calls.add(call_key)
-            seen_queries.add(normalized_query)
-            tool_calls += 1
-            tools_executed.add(call.name)
-            emit("tool", {"tool": call.name, "status": "started"})
-            try:
-                chunks = tuple(
-                    retriever.search(
-                        query,
-                        board_id=context.board_id,
-                        top_k=limits.max_chunks,
-                    )
-                )
-                for chunk in chunks:
-                    _check_evidence(chunk, context.board_id)
-            except TimeoutError:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("retrieval_timeout")
-            except EvidenceScopeError:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("evidence_scope_error")
-            except Exception:
-                emit("tool", {"tool": call.name, "status": "error"})
-                return stop("retrieval_error")
-
-            emit("tool", {"tool": call.name, "status": "completed"})
-
-            if clock() >= deadline:
-                return stop("budget_exhausted", "deadline_exceeded")
-            if not chunks and not doc_evidence:
-                return stop("insufficient_evidence")
-
-            payload = []
-            for chunk in chunks:
-                if len(doc_evidence) >= limits.max_chunks:
-                    break
-                if context_chars + len(chunk.content) > limits.max_context_chars:
-                    continue
-                label = f"S{len(doc_evidence) + 1}"
-                doc_evidence[label] = _build_document_citation(label, chunk)
-                context_chars += len(chunk.content)
-                payload.append(
-                    {
-                        "label": f"[{label}]",
-                        "content": chunk.content,
-                        "document_id": chunk.document_id,
-                        "chunk_id": chunk.chunk_id,
-                        "page_number": chunk.page_number,
-                    }
-                )
-            if not payload and not doc_evidence:
-                return stop("insufficient_evidence", "context_budget")
-            messages.append(
-                Message(
-                    "tool",
-                    json.dumps({"chunks": payload}),
-                    tool_call_id=call.call_id,
-                )
-            )
+            if deferred_stop_r is not None:
+                return stop(deferred_stop_r[0], deferred_stop_r[1])

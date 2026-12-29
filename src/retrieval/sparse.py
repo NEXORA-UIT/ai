@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from src.persistence.board_index import board_kb_operation
-from src.persistence.chunk_reader import read_corpus_chunks
+from src.persistence.chunk_reader import read_corpus_chunks, read_lexical_chunks
 from src.persistence.postgres import ConnectionProvider
 from src.retrieval.bm25 import rank_sparse, tokenize_lexical
 from src.retrieval.config import (
@@ -80,8 +80,9 @@ def search_sparse_with_stats(
     max_corpus_chunks: int = DEFAULT_SPARSE_CORPUS_LIMIT,
     fingerprint: EmbeddingFingerprint | None = None,
     storage: ConnectionProvider | None = None,
+    use_sql_lexical: bool = False,
 ) -> SparseSearchResult:
-    """Return BM25 hits plus the count of eligible chunks loaded for ranking."""
+    """Return lexical hits using SQL tsvector (when enabled) or Python BM25."""
     board_uuid, query_tokens = _validate_inputs(
         question, board_id, top_k, max_corpus_chunks
     )
@@ -93,6 +94,20 @@ def search_sparse_with_stats(
     )
     if not isinstance(selected_fingerprint, EmbeddingFingerprint):
         raise ValueError("fingerprint must be an EmbeddingFingerprint")
+
+    if use_sql_lexical:
+        lexical_rows = read_lexical_chunks(
+            board_uuid,
+            selected_fingerprint,
+            question,
+            top_k=top_k,
+            storage=storage,
+        )
+        hits = [
+            SparseHit(source=chunk, sparse_score=score)
+            for chunk, score in lexical_rows
+        ]
+        return SparseSearchResult(hits=hits, corpus_size=len(hits))
 
     corpus = read_corpus_chunks(
         board_uuid, selected_fingerprint, limit=max_corpus_chunks + 1, storage=storage

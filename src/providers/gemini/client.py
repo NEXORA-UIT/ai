@@ -1,5 +1,6 @@
 """Single-attempt GenerateContent adapter; only the runner executes tools."""
 
+import asyncio
 import json
 import math
 import os
@@ -212,6 +213,7 @@ class GeminiLlmProvider:
         thinking_level: str = "medium",
         client_factory: Callable | None = None,
         diagnostics: bool | None = None,
+        reuse_client: bool | None = None,
     ) -> None:
         if (
             not isinstance(api_key, str)
@@ -230,6 +232,52 @@ class GeminiLlmProvider:
             if diagnostics is None
             else diagnostics
         )
+        self._reuse_client = (
+            (client_factory is None and not self._diagnostics)
+            if reuse_client is None
+            else bool(reuse_client)
+        )
+        self._cached_client = None
+        self._cached_loop: asyncio.AbstractEventLoop | None = None
+
+    async def aclose(self) -> None:
+        """Close any cached genai.Client held for connection reuse."""
+        client = self._cached_client
+        self._cached_client = None
+        self._cached_loop = None
+        if client is not None:
+            try:
+                await client.aio.aclose()
+            finally:
+                client.close()
+
+    def close(self) -> None:
+        """Synchronously close the sync half of any cached genai.Client."""
+        client = self._cached_client
+        self._cached_client = None
+        self._cached_loop = None
+        if client is not None:
+            client.close()
+
+    async def _acquire_client(self, *, timeout_seconds: float, diagnostic):
+        if not self._reuse_client:
+            return (
+                self._create_client(
+                    timeout_seconds=timeout_seconds, diagnostic=diagnostic
+                ),
+                True,
+            )
+        loop = asyncio.get_running_loop()
+        if self._cached_client is not None and self._cached_loop is loop:
+            return self._cached_client, False
+        if self._cached_client is not None:
+            await self.aclose()
+        client = self._create_client(
+            timeout_seconds=timeout_seconds, diagnostic=diagnostic
+        )
+        self._cached_client = client
+        self._cached_loop = loop
+        return client, False
 
     async def generate(
         self,
@@ -339,7 +387,7 @@ class GeminiLlmProvider:
 
     async def _generate(self, request, *, timeout_seconds, diagnostic):
         contents, config = self._prepare_request(request, diagnostic)
-        client = self._create_client(
+        client, should_close = await self._acquire_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )
         try:
@@ -362,17 +410,18 @@ class GeminiLlmProvider:
         except (ValidationError, ValueError, TypeError):
             raise LlmProtocolError() from None
         finally:
-            with diagnostic.phase("cleanup"):
-                try:
-                    await client.aio.aclose()
-                finally:
-                    client.close()
+            if should_close:
+                with diagnostic.phase("cleanup"):
+                    try:
+                        await client.aio.aclose()
+                    finally:
+                        client.close()
 
     async def _generate_stream(
         self, request, *, timeout_seconds, diagnostic, on_delta=None
     ) -> ModelReply:
         contents, config = self._prepare_request(request, diagnostic)
-        client = self._create_client(
+        client, should_close = await self._acquire_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )
         try:
@@ -464,8 +513,9 @@ class GeminiLlmProvider:
         except (ValidationError, ValueError, TypeError):
             raise LlmProtocolError() from None
         finally:
-            with diagnostic.phase("cleanup"):
-                try:
-                    await client.aio.aclose()
-                finally:
-                    client.close()
+            if should_close:
+                with diagnostic.phase("cleanup"):
+                    try:
+                        await client.aio.aclose()
+                    finally:
+                        client.close()
