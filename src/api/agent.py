@@ -89,12 +89,18 @@ def _raise_agent_http_error(exc: Exception) -> None:
 def _to_runtime_llm_config(request: AgentChatRequest) -> LlmRuntimeConfig | None:
     if request.llm_config is None:
         return None
+    fallback_key = (
+        request.llm_config.fallback_api_key.get_secret_value()
+        if request.llm_config.fallback_api_key is not None
+        else None
+    )
     return LlmRuntimeConfig(
         provider=request.llm_config.provider,
         api_key=request.llm_config.api_key.get_secret_value(),
         model_name=request.llm_config.model_name,
         fallback_provider=request.llm_config.fallback_provider,
         fallback_model_name=request.llm_config.fallback_model_name,
+        fallback_api_key=fallback_key,
     )
 
 
@@ -302,22 +308,51 @@ async def agent_board_chat_stream(
         cancel_event.set()
         _raise_agent_http_error(startup_error)
 
-    async def _event_generator():
+    async def _wait_for_disconnect() -> None:
         try:
             while True:
-                try:
-                    item = await asyncio.wait_for(event_queue.get(), timeout=0.1)
-                except TimeoutError:
-                    if await http_request.is_disconnected():
-                        cancel_event.set()
-                        break
-                    continue
+                message = await http_request.receive()
+                if message.get("type") == "http.disconnect":
+                    return
+                if await http_request.is_disconnected():
+                    return
+                if not message.get("more_body", False):
+                    await asyncio.Future()
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            return
+
+    async def _event_generator():
+        disconnect_task = asyncio.create_task(_wait_for_disconnect())
+        try:
+            while True:
+                queue_task = asyncio.create_task(event_queue.get())
+                done, _ = await asyncio.wait(
+                    {queue_task, disconnect_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if disconnect_task in done:
+                    queue_task.cancel()
+                    try:
+                        await queue_task
+                    except asyncio.CancelledError:
+                        pass
+                    cancel_event.set()
+                    break
+                item = queue_task.result()
                 if item is None:
                     break
                 event_name, payload = item
                 yield _format_sse(event_name, payload)
         finally:
             cancel_event.set()
+            if not disconnect_task.done():
+                disconnect_task.cancel()
+                try:
+                    await disconnect_task
+                except asyncio.CancelledError:
+                    pass
 
     return StreamingResponse(
         _event_generator(),

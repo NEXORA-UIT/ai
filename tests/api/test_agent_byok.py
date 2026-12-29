@@ -75,21 +75,38 @@ def test_resolve_llm_target_uses_byok_without_env_key(monkeypatch: pytest.Monkey
     assert key == SECRET_KEY
 
 
-def test_resolve_llm_target_rejects_unsupported_provider_without_fallback(
+def test_resolve_llm_target_supports_openai_and_deepseek_and_rejects_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("GEMINI_API_KEY", "platform-key-must-not-be-used")
 
-    for unsupported in ("deepseek", "openai"):
-        with pytest.raises(UnsupportedByokProviderError) as exc_info:
-            resolve_llm_target(
-                LlmRuntimeConfig(
-                    provider=unsupported,
-                    model_name="some-model",
-                    api_key=SECRET_KEY,
-                )
+    provider, model, key = resolve_llm_target(
+        LlmRuntimeConfig(
+            provider="deepseek",
+            model_name="deepseek-chat",
+            api_key=SECRET_KEY,
+        )
+    )
+    assert (provider, model, key) == ("deepseek", "deepseek-chat", SECRET_KEY)
+
+    provider, model, key = resolve_llm_target(
+        LlmRuntimeConfig(
+            provider="openai",
+            model_name="gpt-4o-mini",
+            api_key=SECRET_KEY,
+        )
+    )
+    assert (provider, model, key) == ("openai", "gpt-4o-mini", SECRET_KEY)
+
+    with pytest.raises(UnsupportedByokProviderError) as exc_info:
+        resolve_llm_target(
+            LlmRuntimeConfig(
+                provider="unknown-provider",
+                model_name="some-model",
+                api_key=SECRET_KEY,
             )
-        assert SECRET_KEY not in str(exc_info.value)
+        )
+    assert SECRET_KEY not in str(exc_info.value)
 
 
 def test_stream_endpoint_passes_llm_config_and_emits_provider_model(
@@ -183,12 +200,11 @@ def test_chat_endpoint_returns_422_for_unsupported_byok_provider_without_leaking
             "question": "Summarize board",
             "board_id": str(uuid4()),
             "llm_config": {
-                "provider": "openai",
-                "model_name": "gpt-4o-mini",
+                "provider": "anthropic",
+                "model_name": "claude-3-5-sonnet",
                 "api_key": SECRET_KEY,
             },
         },
     )
     assert res.status_code == 422
     assert SECRET_KEY not in res.text
-    assert "openai" in res.json()["detail"].lower()

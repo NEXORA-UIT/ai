@@ -84,7 +84,7 @@ def test_new_question_can_succeed_after_previous_failure(
     assert second.calls[0][1] == 30
 
 
-@pytest.mark.parametrize("name", ["groq", "deepseek"])
+@pytest.mark.parametrize("name", ["groq", "anthropic"])
 def test_non_gemini_factory_is_rejected(name):
     with pytest.raises(ValueError):
         ProviderFactory(name, lambda: None)

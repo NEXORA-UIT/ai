@@ -228,6 +228,9 @@ class AgentLlmConfig(BaseModel):
         default=None, max_length=MAX_LLM_MODEL_NAME_CHARS
     )
     api_key: SecretStr = Field(min_length=1, max_length=MAX_LLM_API_KEY_CHARS)
+    fallback_api_key: SecretStr | None = Field(
+        default=None, max_length=MAX_LLM_API_KEY_CHARS
+    )
 
     @field_validator("model_name", "fallback_model_name")
     @classmethod

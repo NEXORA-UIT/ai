@@ -19,10 +19,18 @@ from src.providers.llm.contracts import (
     ProviderFactory,
 )
 from src.providers.llm.session import RequestLlmSession
+from src.providers.openai_compat.client import (
+    DEFAULT_MODELS as OPENAI_COMPAT_DEFAULT_MODELS,
+)
+from src.providers.openai_compat.client import (
+    OpenAiCompatibleLlmProvider,
+)
+
+SUPPORTED_BYOK_PROVIDERS = ("gemini", "deepseek", "openai")
 
 
 class UnsupportedByokProviderError(ValueError):
-    """Raised when a BYOK provider does not yet support agentic tool calling."""
+    """Raised when a BYOK provider is not supported."""
 
 
 @dataclass(frozen=True, repr=False)
@@ -34,12 +42,23 @@ class LlmRuntimeConfig:
     model_name: str | None = None
     fallback_provider: str | None = None
     fallback_model_name: str | None = None
+    fallback_api_key: str | None = None
 
     def __repr__(self) -> str:
         return (
             f"LlmRuntimeConfig(provider={self.provider!r}, "
             f"model_name={self.model_name!r}, api_key='***')"
         )
+
+
+def _normalize_provider_model(provider: str, model_name: str | None) -> str:
+    if provider == "gemini":
+        return (
+            DEFAULT_GEMINI_CHAT_MODEL
+            if not model_name
+            else normalize_gemini_model(model_name)
+        )
+    return (model_name or "").strip() or OPENAI_COMPAT_DEFAULT_MODELS[provider]
 
 
 def resolve_llm_target(
@@ -59,22 +78,44 @@ def resolve_llm_target(
         return ("gemini", model, key)
 
     normalized_provider = llm_config.provider.strip().lower()
-    if normalized_provider != "gemini":
+    if normalized_provider not in SUPPORTED_BYOK_PROVIDERS:
         raise UnsupportedByokProviderError(
-            f"BYOK provider '{normalized_provider}' does not yet support agentic "
-            "tool-calling and streaming. Currently supported: gemini."
+            f"BYOK provider '{normalized_provider}' is not supported. "
+            f"Supported providers: {', '.join(SUPPORTED_BYOK_PROVIDERS)}."
         )
 
     key = llm_config.api_key.strip()
     if not key:
         raise LlmConfigurationError("missing_credentials")
 
-    model = (
-        DEFAULT_GEMINI_CHAT_MODEL
-        if not llm_config.model_name
-        else normalize_gemini_model(llm_config.model_name)
+    model = _normalize_provider_model(normalized_provider, llm_config.model_name)
+    return (normalized_provider, model, key)
+
+
+def _build_provider_factory(
+    provider_name: str,
+    model: str,
+    key: str,
+    *,
+    thinking_level: str,
+) -> ProviderFactory:
+    if provider_name == "gemini":
+        return ProviderFactory(
+            "gemini",
+            lambda: GeminiLlmProvider(
+                api_key=key,
+                model=model,
+                thinking_level=thinking_level,
+            ),
+        )
+    return ProviderFactory(
+        provider_name,
+        lambda: OpenAiCompatibleLlmProvider(
+            provider=provider_name,
+            api_key=key,
+            model=model,
+        ),
     )
-    return ("gemini", model, key)
 
 
 def create_llm_session(
@@ -85,18 +126,26 @@ def create_llm_session(
     thinking_level: str = "medium",
     budget_seconds: float = 30.0,
 ) -> RequestLlmSession:
+    fallback_factory: ProviderFactory | None = None
     if provider is not None:
         factory = ProviderFactory("gemini", lambda: provider)
     else:
         provider_name, model, key = resolve_llm_target(llm_config)
-        factory = ProviderFactory(
-            provider_name,
-            lambda: GeminiLlmProvider(
-                api_key=key,
-                model=model,
-                thinking_level=thinking_level,
-            ),
+        factory = _build_provider_factory(
+            provider_name, model, key, thinking_level=thinking_level
         )
+        if llm_config is not None and llm_config.fallback_provider:
+            fb_provider = llm_config.fallback_provider.strip().lower()
+            fb_key = (llm_config.fallback_api_key or "").strip()
+            if fb_provider in SUPPORTED_BYOK_PROVIDERS and fb_key:
+                fb_model = _normalize_provider_model(
+                    fb_provider, llm_config.fallback_model_name
+                )
+                fallback_factory = _build_provider_factory(
+                    fb_provider, fb_model, fb_key, thinking_level=thinking_level
+                )
     return RequestLlmSession(
-        factory, budget=LlmBudget(max_seconds=budget_seconds, clock=clock)
+        factory,
+        budget=LlmBudget(max_seconds=budget_seconds, clock=clock),
+        fallback_factory=fallback_factory,
     )
