@@ -181,6 +181,8 @@ class GeminiEmbedder:
                 retryable = exc.code == 429 or 500 <= exc.code <= 599
                 if not retryable or attempt == GEMINI_MAX_ATTEMPTS - 1:
                     raise InferenceError("Gemini embedding request failed") from None
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InferenceError("Gemini embedding cancelled") from None
                 delay = float(2**attempt)
                 if self._clock() + delay >= deadline:
                     raise InferenceError(

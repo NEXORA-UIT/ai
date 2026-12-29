@@ -266,18 +266,14 @@ class GeminiLlmProvider:
         if client is not None:
             client.close()
 
-    def _discard_stale_client(self) -> None:
+    @staticmethod
+    def _close_stale_client(client) -> None:
         """Dispose a cached client bound to a different/closed event loop.
 
         Closes the sync half and makes a best-effort attempt to release the
         async half (`client.aio`) from a short-lived private loop so its
         connection pool does not leak.
         """
-        client = self._cached_client
-        self._cached_client = None
-        self._cached_loop = None
-        if client is None:
-            return
 
         def _close_aio() -> None:
             try:
@@ -308,8 +304,13 @@ class GeminiLlmProvider:
             and not loop.is_closed()
         ):
             return self._cached_client, False
-        if self._cached_client is not None:
-            await asyncio.to_thread(self._discard_stale_client)
+        stale = self._cached_client
+        if stale is not None:
+            self._cached_client = None
+            self._cached_loop = None
+            await asyncio.to_thread(self._close_stale_client, stale)
+            if self._cached_client is not None and self._cached_loop is loop:
+                return self._cached_client, False
         client = self._create_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )

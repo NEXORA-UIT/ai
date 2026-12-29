@@ -93,6 +93,7 @@ from src.agent.tools import (
     tool_schema,
     validate_query,
 )
+from src.embedding.gemini import GeminiEmbedder
 from src.observability.langfuse_trace import TraceRecord, emit_trace_safely
 from src.persistence.board_index import board_kb_operation
 from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
@@ -917,10 +918,21 @@ def _embed_with_deadline(
     stop_embedding = threading.Event()
     pool = ThreadPoolExecutor(max_workers=1)
     try:
+        sanitized_texts = [redact_secrets(text) for text in texts]
         if isinstance(embedder, _LazyProposalEmbedder):
-            future = pool.submit(embedder.embed_texts, texts, stop_embedding, deadline)
+            future = pool.submit(
+                embedder.embed_texts, sanitized_texts, stop_embedding, deadline
+            )
+        elif isinstance(embedder, GeminiEmbedder):
+            future = pool.submit(
+                embedder.embed_texts,
+                sanitized_texts,
+                batch_size=64,
+                cancel_event=stop_embedding,
+                deadline=deadline,
+            )
         else:
-            future = pool.submit(embed_fn, list(texts))
+            future = pool.submit(embed_fn, sanitized_texts)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or (cancel_event is not None and cancel_event.is_set()):
@@ -955,7 +967,7 @@ class _LazyProposalEmbedder:
         from src.retrieval.dense import get_default_embedder
 
         return get_default_embedder().embed_texts(
-            [redact_secrets(text) for text in texts],
+            list(texts),
             batch_size=64,
             cancel_event=cancel_event,
             deadline=deadline,
