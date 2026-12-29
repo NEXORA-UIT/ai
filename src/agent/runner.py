@@ -909,18 +909,14 @@ def run(
             batch_queries_r: set[str] = set()
             plan_r: list[tuple[ToolCall, tuple[str, str] | None, str, str | None]] = []
             planned_execs_r = 0
-            deferred_stop_r: tuple[str, str] | None = None
             for call in validated_calls:
                 call_key = (call.name, _normalize_arguments(call.arguments))
                 if call_key in seen_calls or call_key in batch_keys_r:
-                    deferred_stop_r = ("budget_exhausted", "repeated_query")
-                    break
+                    return stop("budget_exhausted", "repeated_query")
                 if tool_calls + planned_execs_r >= limits.max_tool_calls:
-                    deferred_stop_r = ("budget_exhausted", "tool_call_limit")
-                    break
+                    return stop("budget_exhausted", "tool_call_limit")
                 if clock() >= deadline:
-                    deferred_stop_r = ("budget_exhausted", "deadline_exceeded")
-                    break
+                    return stop("budget_exhausted", "deadline_exceeded")
                 error = "invalid_tool" if call.name != TOOL_NAME else None
                 query = ""
                 if error is None:
@@ -932,8 +928,7 @@ def run(
                         error = "invalid_arguments"
                 if error:
                     if corrections >= limits.max_corrections:
-                        deferred_stop_r = (error, error)
-                        break
+                        return stop(error, error)
                     corrections += 1
                     plan_r.append((call, None, "", error))
                     continue
@@ -942,8 +937,7 @@ def run(
                     normalized_query in seen_queries
                     or normalized_query in batch_queries_r
                 ):
-                    deferred_stop_r = ("budget_exhausted", "repeated_query")
-                    break
+                    return stop("budget_exhausted", "repeated_query")
                 batch_keys_r.add(call_key)
                 batch_queries_r.add(normalized_query)
                 planned_execs_r += 1
@@ -1050,5 +1044,3 @@ def run(
                         tool_call_id=call.call_id,
                     )
                 )
-            if deferred_stop_r is not None:
-                return stop(deferred_stop_r[0], deferred_stop_r[1])

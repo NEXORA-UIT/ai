@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
+import threading
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -28,6 +30,8 @@ from src.providers.llm.contracts import (
     LlmRequest,
     LlmTransportError,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite"
 _VALID_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -264,6 +268,33 @@ class GeminiLlmProvider:
         if client is not None:
             client.close()
 
+    def _discard_stale_client(self) -> None:
+        """Dispose a cached client bound to a different/closed event loop.
+
+        Closes the sync half and makes a best-effort attempt to release the
+        async half (`client.aio`) from a short-lived private loop so its
+        connection pool does not leak.
+        """
+        client = self._cached_client
+        self._cached_client = None
+        self._cached_loop = None
+        if client is None:
+            return
+
+        def _close_aio() -> None:
+            try:
+                asyncio.run(client.aio.aclose())
+            except Exception:
+                logger.debug("Stale Gemini aio client cleanup failed", exc_info=True)
+
+        thread = threading.Thread(target=_close_aio, daemon=True)
+        thread.start()
+        thread.join(timeout=5.0)
+        try:
+            client.close()
+        except Exception:
+            logger.debug("Stale Gemini client close failed", exc_info=True)
+
     async def _acquire_client(self, *, timeout_seconds: float, diagnostic):
         if not self._reuse_client:
             return (
@@ -280,10 +311,10 @@ class GeminiLlmProvider:
         ):
             return self._cached_client, False
         if self._cached_client is not None:
-            if self._cached_loop is None or self._cached_loop.is_closed():
-                self.close()
-            else:
+            if self._cached_loop is loop and not loop.is_closed():
                 await self.aclose()
+            else:
+                self._discard_stale_client()
         client = self._create_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )

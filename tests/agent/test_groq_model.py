@@ -342,7 +342,8 @@ def test_multiple_calls_with_repeated_query_hit_budget_guard():
     result = execute(wire, retriever)
     assert_stopped(result, "budget_exhausted")
     assert result.reason_code == "repeated_query"
-    assert len(retriever.calls) == 1
+    # Pre-check failure on call #2 must prevent call #1 from executing.
+    assert len(retriever.calls) == 0
 
 
 def test_new_run_does_not_reuse_previous_board_transcript():

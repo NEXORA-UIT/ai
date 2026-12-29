@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from uuid import UUID, uuid4
 
@@ -63,11 +64,13 @@ from src.agent.github_tools import (
 from src.agent.models import BoardSummary, CardSummary
 from src.agent.proposal_tools import (
     MAX_PROPOSALS_PER_TURN,
+    MAX_SEMANTIC_DEDUP_CANDIDATES,
     PROPOSAL_TOOL_NAME,
     ProposalValidationError,
     build_proposed_action,
     format_proposal_error,
     format_proposed_action_ack,
+    normalize_title_tokens,
     parse_proposal_envelope,
     proposal_tool_schema,
 )
@@ -102,6 +105,10 @@ from src.providers.llm.factory import (
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
+
+# Total wall-clock budget for the single pre-embed call made outside state_lock.
+PROPOSAL_EMBED_DEADLINE_SECONDS = 5.0
+PROPOSAL_EMBED_MAX_TEXTS = 128
 
 
 class AgentModelConfigurationError(RuntimeError):
@@ -158,7 +165,9 @@ def build_default_tool_registry(
     state_lock = threading.Lock()
     summary_cache: list[BoardSummary] = []
     cards_by_id: dict[str, CardSummary] = {}
-    all_cards_loaded = False
+    all_cards_loaded = False  # True only when the FULL card set was fetched
+    cards_fetched = False  # a fetch was attempted (possibly truncated)
+    embedder_disabled = False
     members_cache: list[tuple] = []
     proposed_count = 0
     proposed_cards: list[CardSummary] = []
@@ -437,7 +446,8 @@ def build_default_tool_registry(
         def _handle_propose_action(
             ctx: RequestContext, args: str, lim: Limits
         ) -> ToolExecutionResult:
-            nonlocal all_cards_loaded, proposed_count
+            nonlocal all_cards_loaded, cards_fetched, embedder_disabled
+            nonlocal proposed_count
             try:
                 action_type, _summary, payload = parse_proposal_envelope(args)
             except ProposalValidationError as exc:
@@ -459,7 +469,7 @@ def build_default_tool_registry(
                     _payload_requests_list(action_type, payload)
                     and not summary_cache
                 )
-                need_cards = not all_cards_loaded
+                need_cards = not cards_fetched
                 need_members = (
                     _payload_requests_assignees(action_type, payload)
                     and not members_cache
@@ -483,6 +493,7 @@ def build_default_tool_registry(
                     )
 
             fetched_cards_all: list[CardSummary] = []
+            cards_truncated = False
             if need_cards:
                 if board_provider is None:
                     return _unavailable(
@@ -514,13 +525,14 @@ def build_default_tool_registry(
                         for c in new_cards:
                             seen_page_ids.add(c.id)
                             fetched_cards_all.append(c)
-                        if (
-                            not supports_offset
-                            or not fetched.has_more
-                            or not new_cards
-                        ):
+                        if not fetched.has_more:
+                            break
+                        if not supports_offset or not new_cards:
+                            cards_truncated = True
                             break
                         offset += len(fetched.cards)
+                    else:
+                        cards_truncated = True
                 except EvidenceScopeError:
                     raise
                 except Exception:
@@ -548,6 +560,27 @@ def build_default_tool_registry(
                         "assignees."
                     )
 
+            # Pre-embed OUTSIDE state_lock with one short total deadline so a slow
+            # cloud embedder can never stall sibling tool threads.
+            new_vectors: dict[str, Sequence[float]] = {}
+            if proposal_embedder is not None and not embedder_disabled:
+                with state_lock:
+                    known = {
+                        c.id: c for c in (*cards_by_id.values(), *fetched_cards_all)
+                    }
+                    pool_snapshot = [*known.values(), *proposed_cards]
+                    cache_keys = set(embedding_cache)
+                texts = _proposal_embed_texts(
+                    action_type, payload, pool_snapshot, cache_keys
+                )
+                if texts:
+                    vectors = _embed_with_deadline(proposal_embedder, texts)
+                    if vectors is None:
+                        embedder_disabled = True
+                    else:
+                        for text, vec in zip(texts, vectors, strict=True):
+                            new_vectors[normalize_title_tokens(text)[0]] = vec
+
             with state_lock:
                 if proposed_count >= MAX_PROPOSALS_PER_TURN:
                     return ToolExecutionResult(
@@ -559,11 +592,19 @@ def build_default_tool_registry(
                             )
                         )
                     )
+                embedding_cache.update(new_vectors)
                 if fetched_summary is not None and not summary_cache:
                     summary_cache.append(fetched_summary)
-                if need_cards and not all_cards_loaded:
+                if need_cards and not cards_fetched:
                     _record_cards(fetched_cards_all)
-                    all_cards_loaded = True
+                    cards_fetched = True
+                    if cards_truncated:
+                        logger.warning(
+                            "Board card fetch truncated (has_more without further "
+                            "pagination); duplicate checks are best-effort."
+                        )
+                    else:
+                        all_cards_loaded = True
                 if fetched_members is not None and not members_cache:
                     members_cache.append(fetched_members)
 
@@ -580,7 +621,11 @@ def build_default_tool_registry(
                         existing_cards=existing_cards,
                         members=members,
                         duplicate_check_cards=duplicate_check_cards,
-                        embedder=proposal_embedder,
+                        embedder=(
+                            _CacheOnlyEmbedder()
+                            if proposal_embedder is not None
+                            else None
+                        ),
                         embedding_cache=embedding_cache,
                     )
                 except ProposalValidationError as exc:
@@ -816,6 +861,70 @@ def serialize_run_result_payload(
             "is_estimated": result.usage.is_estimated,
         }
     return payload
+
+
+class _CacheOnlyEmbedder:
+    """Never touches the network: dedup reads vectors pre-seeded in the cache."""
+
+    def embed_texts(self, texts: Sequence[str]) -> list:
+        return []
+
+
+def _proposal_embed_texts(
+    action_type: str,
+    payload: dict,
+    pool: Sequence[CardSummary],
+    cached_keys: set[str],
+) -> list[str]:
+    """Titles still missing from the embedding cache for this proposal."""
+    if action_type == "CREATE_CARD":
+        raw_titles = [payload.get("title")]
+    elif action_type == "CREATE_CARDS_BATCH":
+        items = payload.get("items")
+        raw_titles = (
+            [i.get("title") for i in items if isinstance(i, dict)]
+            if isinstance(items, list)
+            else []
+        )
+    else:
+        return []
+    titles = [t for t in raw_titles if isinstance(t, str) and t.strip()]
+    if not titles:
+        return []
+    titles += [c.title for c in pool[-MAX_SEMANTIC_DEDUP_CANDIDATES:]]
+    seen = set(cached_keys)
+    out: list[str] = []
+    for title in titles:
+        key = normalize_title_tokens(title)[0]
+        if key and key not in seen:
+            seen.add(key)
+            out.append(title)
+    return out[:PROPOSAL_EMBED_MAX_TEXTS]
+
+
+def _embed_with_deadline(embedder: object, texts: list[str]) -> list | None:
+    """One embed call bounded by PROPOSAL_EMBED_DEADLINE_SECONDS; None on failure."""
+    embed_fn = getattr(embedder, "embed_texts", None)
+    if not callable(embed_fn):
+        return None
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        vectors = list(
+            pool.submit(embed_fn, list(texts)).result(
+                timeout=PROPOSAL_EMBED_DEADLINE_SECONDS
+            )
+        )
+        if len(vectors) != len(texts):
+            return None
+        return vectors
+    except Exception as exc:
+        logger.warning(
+            "Proposal pre-embed unavailable (%s); using lexical duplicate check.",
+            type(exc).__name__,
+        )
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 class _LazyProposalEmbedder:
