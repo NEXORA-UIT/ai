@@ -357,10 +357,10 @@ class AgentProposedAction(BaseModel):
 class AgentUsageMetrics(BaseModel):
     """Token usage metrics returned by the LLM provider."""
 
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
-    thoughts_tokens: int = 0
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    thoughts_tokens: int = Field(default=0, ge=0)
     is_estimated: bool = False
 
 

@@ -131,14 +131,16 @@ def _extract_usage_metadata(obj) -> UsageMetrics | None:
     completion = getattr(meta, "candidates_token_count", None)
     total = getattr(meta, "total_token_count", None)
     thoughts = getattr(meta, "thoughts_token_count", None)
-    if not isinstance(prompt, int) and not isinstance(completion, int):
+    has_prompt = type(prompt) is int
+    has_completion = type(completion) is int
+    if not has_prompt and not has_completion:
         return None
-    prompt_val = max(0, int(prompt or 0))
-    completion_val = max(0, int(completion or 0))
-    thoughts_val = max(0, int(thoughts or 0)) if isinstance(thoughts, int) else 0
+    prompt_val = max(0, prompt) if has_prompt else 0
+    completion_val = max(0, completion) if has_completion else 0
+    thoughts_val = max(0, thoughts) if type(thoughts) is int else 0
     total_val = (
-        max(0, int(total))
-        if isinstance(total, int)
+        max(0, total)
+        if type(total) is int
         else prompt_val + completion_val + thoughts_val
     )
     return UsageMetrics(

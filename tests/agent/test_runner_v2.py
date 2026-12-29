@@ -262,3 +262,189 @@ def test_usage_exposed_in_sse_done_and_rest_agent_chat(
         "thoughts_tokens": 10,
         "is_estimated": False,
     }
+
+
+def test_casual_greeting_avoids_english_false_positives_and_normalizes_nfd() -> None:
+    import unicodedata
+
+    assert _is_casual_greeting("Hello, thanks for the help!") is True
+    assert _is_casual_greeting("Hi, sorry I am late!") is True
+    nfd_board = unicodedata.normalize("NFD", "Chào, kiểm tra quá hạn giúp mình")
+    nfd_casual = unicodedata.normalize("NFD", "Chào bạn, cảm ơn nhé!")
+    assert _is_casual_greeting(nfd_board) is False
+    assert _is_casual_greeting(nfd_casual) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Release is Dec 1[S99].", ["S99"]),
+        ("According to doc[S99], ok.", ["S99"]),
+        ("Budget 1M [S1] and [S99](https://evil.example).", ["S1", "S99"]),
+        ("Deadline là ngày 12[S1].", ["S1"]),
+        ("Both [S1, S2] combined.", ["S1, S2"]),
+        ("Nested [[S99]] label.", ["[S99"]),
+        ("Valid [G3] and arr[0] and [view](https://example.com).", ["G3"]),
+    ],
+)
+def test_citation_extraction_catches_spoofed_and_adjacent_labels(
+    text: str, expected: list[str]
+) -> None:
+    assert _extract_citation_labels(text) == expected
+
+
+def test_extract_usage_metadata_handles_edge_cases() -> None:
+    from types import SimpleNamespace
+
+    from src.providers.gemini.client import _extract_usage_metadata
+
+    assert _extract_usage_metadata(SimpleNamespace(usage_metadata=None)) is None
+    assert (
+        _extract_usage_metadata(
+            SimpleNamespace(
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=True,
+                    candidates_token_count=False,
+                    total_token_count=None,
+                    thoughts_token_count=None,
+                )
+            )
+        )
+        is None
+    )
+    extracted = _extract_usage_metadata(
+        SimpleNamespace(
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=100,
+                candidates_token_count=25,
+                total_token_count=None,
+                thoughts_token_count=15,
+            )
+        )
+    )
+    assert extracted == UsageMetrics(
+        prompt_tokens=100,
+        completion_tokens=25,
+        total_tokens=140,
+        thoughts_tokens=15,
+        is_estimated=False,
+    )
+
+
+def test_gemini_stream_keeps_last_non_null_usage_metadata() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from google.genai import types
+
+    from src.agent.runner import Message
+    from src.providers.gemini.client import GeminiLlmProvider
+    from src.providers.llm.contracts import LlmRequest
+
+    chunks = [
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=types.Content(role="model", parts=[types.Part(text="Hi ")]),
+                    finish_reason=None,
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=50,
+                candidates_token_count=2,
+                total_token_count=52,
+                thoughts_token_count=0,
+            ),
+        ),
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=types.Content(
+                        role="model", parts=[types.Part(text="there")]
+                    ),
+                    finish_reason="STOP",
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=50,
+                candidates_token_count=10,
+                total_token_count=68,
+                thoughts_token_count=8,
+            ),
+        ),
+        SimpleNamespace(candidates=[], usage_metadata=None),
+    ]
+
+    class _FakeAsyncModels:
+        async def generate_content_stream(self, **_kwargs):
+            async def _gen():
+                for c in chunks:
+                    yield c
+
+            return _gen()
+
+    class _FakeAio:
+        models = _FakeAsyncModels()
+
+        async def aclose(self) -> None:
+            return None
+
+    class _FakeClient:
+        def __init__(self, **_kwargs) -> None:
+            self.aio = _FakeAio()
+
+        def close(self) -> None:
+            return None
+
+    provider = GeminiLlmProvider(api_key="test-key", client_factory=_FakeClient)
+    reply = asyncio.run(
+        provider.generate_stream(
+            LlmRequest(kind="agent", messages=(Message("user", "Hello"),)),
+            timeout_seconds=10.0,
+        )
+    )
+    assert reply.text == "Hi there"
+    assert reply.usage == UsageMetrics(50, 10, 68, 8, False)
+
+
+def test_usage_none_omitted_in_sse_done_and_null_in_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_res = RunResult(
+        request_id="req-no-usage",
+        status="answered",
+        reason_code="answered",
+        answer="No telemetry.",
+        usage=None,
+    )
+    done_payload = serialize_run_result_payload(
+        run_res,
+        board_id=BOARD_ID,
+        question="Hi",
+        is_persisted=False,
+    )
+    assert "usage" not in done_payload
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    monkeypatch.setattr("src.api.agent.chat_with_agent", lambda **kwargs: run_res)
+
+    client = TestClient(app)
+    res = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Hi", "board_id": str(uuid4())},
+    )
+    assert res.status_code == 200
+    assert res.json()["usage"] is None
+
+
+def test_agent_usage_metrics_rejects_negative_values() -> None:
+    from pydantic import ValidationError
+
+    from src.api.schemas import AgentUsageMetrics
+
+    with pytest.raises(ValidationError):
+        AgentUsageMetrics(prompt_tokens=-1)
