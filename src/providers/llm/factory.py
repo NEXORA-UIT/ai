@@ -45,7 +45,7 @@ class LlmRuntimeConfig:
 def resolve_llm_target(
     llm_config: LlmRuntimeConfig | None = None,
 ) -> tuple[str, str, str]:
-    """Resolve (provider, model, api_key) without falling back to platform credentials."""
+    """Resolve (provider, model, api_key) without platform credential fallback."""
     if llm_config is None:
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:

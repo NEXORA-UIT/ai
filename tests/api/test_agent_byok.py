@@ -96,11 +96,15 @@ def test_stream_endpoint_passes_llm_config_and_emits_provider_model(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
-    monkeypatch.setattr("src.api.agent.board_kb_session", lambda _board_id: nullcontext())
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
     board_id = uuid4()
     captured: dict[str, object] = {}
 
-    def fake_stream_chat_with_agent(question, board_id, *, on_event, llm_config=None, **kwargs):
+    def fake_stream_chat_with_agent(
+        question, board_id, *, on_event, llm_config=None, **kwargs
+    ):
         captured["llm_config"] = llm_config
         on_event("start", {"request_id": "req-1", "board_id": str(board_id)})
         on_event(
@@ -113,7 +117,11 @@ def test_stream_endpoint_passes_llm_config_and_emits_provider_model(
                 "reason_code": "answered",
                 "answer": "All tasks on track.",
                 "provider": llm_config.provider if llm_config else "gemini",
-                "model": llm_config.model_name if llm_config else "gemini-3.5-flash-lite",
+                "model": (
+                    llm_config.model_name
+                    if llm_config
+                    else "gemini-3.5-flash-lite"
+                ),
                 "citations": [],
                 "referenced_cards": [],
                 "github_references": [],
@@ -123,7 +131,9 @@ def test_stream_endpoint_passes_llm_config_and_emits_provider_model(
         )
         return RunResult("req-1", "answered", "answered", "All tasks on track.")
 
-    monkeypatch.setattr("src.api.agent.stream_chat_with_agent", fake_stream_chat_with_agent)
+    monkeypatch.setattr(
+        "src.api.agent.stream_chat_with_agent", fake_stream_chat_with_agent
+    )
 
     client = TestClient(app)
     res = client.post(
@@ -161,7 +171,9 @@ def test_chat_endpoint_returns_422_for_unsupported_byok_provider_without_leaking
 ):
     monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
     monkeypatch.setenv("GEMINI_API_KEY", "platform-key")
-    monkeypatch.setattr("src.api.agent.board_kb_session", lambda _board_id: nullcontext())
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
 
     client = TestClient(app)
     res = client.post(

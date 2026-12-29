@@ -196,7 +196,7 @@ def test_chat_with_agent_github_enabled_false_skips_discovery():
             raise AssertionError("Must not call discovery when github_enabled=False")
 
     result = chat_with_agent(
-        "Hello",
+        "What is the status of the board?",
         BOARD_ID,
         model=FakeModel([ModelReply(text="Done."), ModelReply(text="Done.")]),
         retriever=FakeRetriever([]),
@@ -220,7 +220,7 @@ def test_chat_with_agent_github_discovery_degrades_or_raises_on_revoked():
     # Auto-detect (None) degrades cleanly even on 401/403 or 404.
     for code in ("revoked", "not_found", "timeout"):
         res = chat_with_agent(
-            "Hello",
+            "What is the status of the board?",
             BOARD_ID,
             model=FakeModel([ModelReply(text="ok"), ModelReply(text="ok")]),
             retriever=FakeRetriever([]),
@@ -232,7 +232,7 @@ def test_chat_with_agent_github_discovery_degrades_or_raises_on_revoked():
     # Explicit github_enabled=True raises PermissionError on 401/403 (revoked).
     with pytest.raises(PermissionError):
         chat_with_agent(
-            "Hello",
+            "What is the status of the board?",
             BOARD_ID,
             model=FakeModel([ModelReply(text="ok")]),
             retriever=FakeRetriever([]),

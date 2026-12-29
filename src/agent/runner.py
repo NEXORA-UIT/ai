@@ -115,17 +115,82 @@ def _build_instructions(
     return "\n\n".join(sections)
 
 
-_LABEL = re.compile(r"\[([^\]\r\n]*)\]")
+_LABEL = re.compile(r"(?<![A-Za-z0-9_])\[([^\]\r\n]*)\](?!\()")
+_NON_CITATION_LABELS = frozenset(
+    {
+        "",
+        "x",
+        "todo",
+        "done",
+        "in_progress",
+        "high",
+        "medium",
+        "low",
+        "urgent",
+        "blocked",
+        "ok",
+        "warn",
+        "warning",
+        "error",
+        "info",
+        "note",
+        "tip",
+        "important",
+        "caution",
+        "wip",
+        "draft",
+        "fixme",
+        "bug",
+        "feat",
+        "pass",
+        "fail",
+        "skip",
+        "n/a",
+        "na",
+        "tbd",
+    }
+)
+_CODE_BRACKET_LITERAL_RE = re.compile(
+    r"^(?:\d+(?:\s*,\s*\d+)*|\d*:\d*(?::\d*)?|['\"][^'\"\r\n]*['\"]"
+    r"(?:\s*,\s*['\"][^'\"\r\n]*['\"])*)$"
+)
+
+
+def _is_non_citation_label(label: str) -> bool:
+    cleaned = label.strip().casefold()
+    if cleaned in _NON_CITATION_LABELS:
+        return True
+    return bool(_CODE_BRACKET_LITERAL_RE.fullmatch(cleaned))
+
+
+def _extract_citation_labels(text: str) -> list[str]:
+    return [
+        lbl
+        for lbl in _LABEL.findall(text)
+        if not _is_non_citation_label(lbl)
+    ]
+
+
+def _strip_citation_labels(text: str) -> str:
+    return _LABEL.sub(
+        lambda m: m.group(0) if _is_non_citation_label(m.group(1)) else "",
+        text,
+    )
+
 
 _CASUAL_GREETING_RE = re.compile(
     r"(?i)^\s*(?:ch[aà]o|xin ch[aà]o|hello|hi|hey|yo|konnichiwa|ohayo|"
     r"c[aả]m [oơ]n|thanks?|thank you|bye|t[aạ]m bi[eệ]t)\b"
 )
 _BOARD_KEYWORDS_RE = re.compile(
-    r"(?i)\b(?:board|card|th[eẻ]|task|list|sprint|overdue|qu[aá] h[aạ]n|"
-    r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh vi[eê]n|"
-    r"doc|document|t[aà]i li[eệ]u|github|repo|commit|pr|pull request|"
-    r"proposal|[đd][eề] xu[aấ]t|t[oó]m t[aắ]t|summary|progress|ti[eế]n [đd][oộ])\b"
+    r"(?i)(?:\b(?:board|card|th[eẻ]|task|list|sprint|overdue|qu[aá]\s*h[aạ]n|"
+    r"tr[eễ]|deadline|h[aạ]n|vi[eệ]c|c[oô]ng\s*vi[eệ]c|t[iì]nh\s*h[iì]nh|"
+    r"b[aá]o\s*c[aá]o|k[eế]\s*ho[aạ]ch|l[aà]m\s*g[iì]|d[uự]\s*[aá]n|"
+    r"project|status|report|plan|bug|issue|blocker|backlog|milestone|late|delay|"
+    r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh\s*vi[eê]n|"
+    r"doc|document|t[aà]i\s*li[eệ]u|github|repo|commit|pr|pull\s*request|"
+    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|"
+    r"ti[eế]n\s*[đd][oộ])\b)"
 )
 
 
@@ -154,11 +219,21 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class UsageMetrics:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    thoughts_tokens: int = 0
+    is_estimated: bool = False
+
+
+@dataclass(frozen=True)
 class ModelReply:
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     # Opaque provider output (including reasoning), owned by this run's history.
     provider_items: tuple[dict[str, object], ...] = field(default=(), repr=False)
+    usage: UsageMetrics | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +342,7 @@ class RunResult:
     referenced_cards: tuple[CardReference, ...] = ()
     github_references: tuple[GitHubReference, ...] = ()
     proposed_actions: tuple[ProposedAction, ...] = ()
+    usage: UsageMetrics | None = None
 
 
 def _check_evidence(chunk: EvidenceChunk, board_id: str) -> None:
@@ -485,9 +561,30 @@ def run(
     github_evidence = evidence.github
     context_chars = 0
     model_calls = tool_calls = corrections = 0
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    total_tokens_sum = 0
+    total_thoughts_tokens = 0
+    has_real_usage = False
+
+    def current_usage() -> UsageMetrics | None:
+        if not has_real_usage:
+            return None
+        return UsageMetrics(
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
+            total_tokens=total_tokens_sum,
+            thoughts_tokens=total_thoughts_tokens,
+            is_estimated=False,
+        )
 
     def stop(status: str, reason: str | None = None) -> RunResult:
-        return RunResult(context.request_id, status, reason or status)
+        return RunResult(
+            context.request_id,
+            status,
+            reason or status,
+            usage=current_usage(),
+        )
 
     while True:
         if cancel_event is not None and cancel_event.is_set():
@@ -537,12 +634,19 @@ def run(
         ):
             return stop("protocol_error", "invalid_model_reply")
 
+        if isinstance(reply.usage, UsageMetrics):
+            has_real_usage = True
+            total_prompt_tokens += max(0, reply.usage.prompt_tokens)
+            total_completion_tokens += max(0, reply.usage.completion_tokens)
+            total_tokens_sum += max(0, reply.usage.total_tokens)
+            total_thoughts_tokens += max(0, reply.usage.thoughts_tokens)
+
         if not reply.tool_calls:
             if not tools_executed:
                 if (
                     tool_registry is not None
                     and reply.text.strip()
-                    and not _LABEL.findall(reply.text)
+                    and not _extract_citation_labels(reply.text)
                     and _is_casual_greeting(question)
                 ):
                     return RunResult(
@@ -550,6 +654,7 @@ def run(
                         "answered",
                         "answered",
                         reply.text,
+                        usage=current_usage(),
                     )
                 if corrections >= limits.max_corrections:
                     return stop("tool_required")
@@ -571,7 +676,7 @@ def run(
             if reply.text == "INSUFFICIENT_EVIDENCE":
                 return stop("insufficient_evidence")
 
-            labels = _LABEL.findall(reply.text)
+            labels = _extract_citation_labels(reply.text)
             if any(
                 label not in doc_evidence
                 and label not in card_evidence
@@ -584,11 +689,11 @@ def run(
                 if (
                     not labels
                     or not any(lbl in doc_evidence for lbl in labels)
-                    or not _LABEL.sub("", reply.text).strip()
+                    or not _strip_citation_labels(reply.text).strip()
                 ):
                     return stop("invalid_citation")
 
-            if labels and not _LABEL.sub("", reply.text).strip():
+            if labels and not _strip_citation_labels(reply.text).strip():
                 return stop("invalid_citation")
 
             if not reply.text.strip():
@@ -618,6 +723,7 @@ def run(
                 referenced_cards,
                 github_references,
                 tuple(evidence.proposed_actions),
+                usage=current_usage(),
             )
 
         if len(reply.tool_calls) != 1:
