@@ -60,6 +60,40 @@ class _FakeAsyncProvider:
         return self._outcome
 
 
+def test_failover_reuses_transport_and_closes_both_providers_on_session_exit():
+    class LoopBoundProvider(_FakeAsyncProvider):
+        def __init__(self, outcome):
+            super().__init__(outcome)
+            self.loop = None
+            self.closes = 0
+
+        async def generate(self, request, *, timeout_seconds):
+            loop = asyncio.get_running_loop()
+            if self.loop is not None:
+                assert self.loop is loop
+            self.loop = loop
+            return await super().generate(request, timeout_seconds=timeout_seconds)
+
+        async def aclose(self):
+            assert asyncio.get_running_loop() is self.loop
+            self.closes += 1
+
+    primary = LoopBoundProvider(LlmHttpError(429))
+    fallback = LoopBoundProvider(ModelReply(text="Fallback reply"))
+    with RequestLlmSession(
+        ProviderFactory("gemini", lambda: primary),
+        budget=LlmBudget(30.0),
+        fallback_factory=ProviderFactory("deepseek", lambda: fallback),
+        fallback_target=("deepseek", "deepseek-chat"),
+    ) as session:
+        session.complete(_req())
+        session.complete(_req())
+        assert session.active_target == ("deepseek", "deepseek-chat")
+        assert (primary.closes, fallback.closes) == (0, 0)
+    assert (primary.calls, fallback.calls) == (1, 2)
+    assert (primary.closes, fallback.closes) == (1, 1)
+
+
 @pytest.mark.parametrize(
     "primary_exc",
     [
@@ -261,9 +295,7 @@ def test_openai_compat_provider_generate_stream_tools_usage_and_client_reuse(
             reply1 = await provider.generate(_req(), timeout_seconds=10.0)
             client_after_first = provider._client
             assert client_after_first is not None
-            assert reply1.tool_calls == (
-                ToolCall("call_1", "get_board_summary", "{}"),
-            )
+            assert reply1.tool_calls == (ToolCall("call_1", "get_board_summary", "{}"),)
             assert reply1.usage is not None
             assert reply1.usage.total_tokens == 28
 
@@ -293,9 +325,7 @@ def test_openai_compat_provider_error_mapping() -> None:
         return httpx.Response(
             200,
             json={
-                "choices": [
-                    {"finish_reason": "length", "message": {"content": "cut"}}
-                ]
+                "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]
             },
         )
 

@@ -1,15 +1,18 @@
-"""Unit tests for #23: VI/EN keywords, citation regex, and usage exposure."""
+"""Unit tests for #23 (VI/EN keywords, citation regex, usage) & #24 (parallel tools)."""
 
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import nullcontext
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.agent.runner import (
+    Limits,
     ModelReply,
     RequestContext,
     RunResult,
@@ -174,7 +177,7 @@ def test_usage_accumulated_on_casual_rag_and_multi_tool_turns() -> None:
     assert rag_res.status == "answered"
     assert rag_res.usage == UsageMetrics(350, 50, 400, 15, False)
 
-    # 3. Multi-tool sequential turns (2 tool turns + final answer summed)
+    # 3. Multi-tool turn (parallel calls + final answer)
     registry = ToolRegistry()
     registry.register(
         "tool_a",
@@ -188,12 +191,11 @@ def test_usage_accumulated_on_casual_rag_and_multi_tool_turns() -> None:
     )
     multi_model = _ScriptedModel(
         ModelReply(
-            tool_calls=(ToolCall("c1", "tool_a", "{}"),),
+            tool_calls=(
+                ToolCall("c1", "tool_a", "{}"),
+                ToolCall("c2", "tool_b", "{}"),
+            ),
             usage=UsageMetrics(80, 15, 95, 0),
-        ),
-        ModelReply(
-            tool_calls=(ToolCall("c2", "tool_b", "{}"),),
-            usage=UsageMetrics(100, 20, 120, 2),
         ),
         ModelReply(
             text="Combined A and B.",
@@ -207,7 +209,7 @@ def test_usage_accumulated_on_casual_rag_and_multi_tool_turns() -> None:
         tool_registry=registry,
     )
     assert multi_res.status == "answered"
-    assert multi_res.usage == UsageMetrics(320, 60, 380, 6, False)
+    assert multi_res.usage == UsageMetrics(220, 40, 260, 4, False)
 
 
 def test_usage_exposed_in_sse_done_and_rest_agent_chat(
@@ -264,26 +266,109 @@ def test_usage_exposed_in_sse_done_and_rest_agent_chat(
     }
 
 
+def test_parallel_tool_calls_run_concurrently_and_enforce_per_turn_cap() -> None:
+    barrier = threading.Barrier(2, timeout=3.0)
+    registry = ToolRegistry()
+
+    def _blocking_tool(_ctx, _args, _lim) -> ToolExecutionResult:
+        # Both tool calls MUST arrive simultaneously; sequential execution deadlocks.
+        barrier.wait()
+        return ToolExecutionResult(content="ok")
+
+    registry.register(
+        "alpha",
+        lambda _lim: {"name": "alpha", "parameters": {"type": "object"}},
+        _blocking_tool,
+    )
+    registry.register(
+        "beta",
+        lambda _lim: {"name": "beta", "parameters": {"type": "object"}},
+        _blocking_tool,
+    )
+
+    model = _ScriptedModel(
+        ModelReply(
+            tool_calls=(
+                ToolCall("c1", "alpha", "{}"),
+                ToolCall("c2", "beta", "{}"),
+            )
+        ),
+        ModelReply(text="Both finished concurrently."),
+    )
+    res = run(
+        "Check alpha and beta on board",
+        context=RequestContext("req-par", BOARD_ID),
+        model=model,
+        tool_registry=registry,
+        limits=Limits(max_tool_calls=4, max_parallel_tool_calls=3),
+    )
+    assert res.status == "answered"
+    assert res.answer == "Both finished concurrently."
+
+    # Exceeding max_parallel_tool_calls stops with budget_exhausted / tool_call_limit
+    too_many = _ScriptedModel(
+        ModelReply(
+            tool_calls=(
+                ToolCall("c1", "alpha", '{"i":1}'),
+                ToolCall("c2", "beta", '{"i":2}'),
+                ToolCall("c3", "alpha", '{"i":3}'),
+            )
+        )
+    )
+    capped = run(
+        "Run 3 tools on board",
+        context=RequestContext("req-cap", BOARD_ID),
+        model=too_many,
+        tool_registry=registry,
+        limits=Limits(max_tool_calls=5, max_parallel_tool_calls=2),
+    )
+    assert capped.status == "budget_exhausted"
+    assert capped.reason_code == "tool_call_limit"
+
+
+def test_parallel_retriever_calls_preserve_deterministic_order() -> None:
+    barrier = threading.Barrier(2, timeout=3.0)
+    c1 = CHUNK
+    c2 = replace(CHUNK, chunk_id="chunk-2", content="Second doc content.")
+
+    class _ConcurrentRetriever:
+        def search(self, query: str, *, board_id: str, top_k: int):
+            barrier.wait()
+            return (c1,) if "first" in query else (c2,)
+
+    model = _ScriptedModel(
+        ModelReply(
+            tool_calls=(
+                ToolCall("c1", TOOL_NAME, json.dumps({"query": "first query"})),
+                ToolCall("c2", TOOL_NAME, json.dumps({"query": "second query"})),
+            )
+        ),
+        ModelReply(text="Facts from [S1] and [S2]."),
+    )
+    res = run(
+        "Check both documents on board",
+        context=RequestContext("req-par-ret", BOARD_ID),
+        model=model,
+        retriever=_ConcurrentRetriever(),
+    )
+    assert res.status == "answered"
+    assert [c.chunk_id for c in res.citations] == ["chunk-1", "chunk-2"]
+
+
 def test_usage_completeness_marks_partial_or_estimated_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx = RequestContext("req-usage-partial", BOARD_ID)
     tool_call = ModelReply(
-        tool_calls=(
-            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
-        ),
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
         usage=UsageMetrics(100, 20, 120, 5, is_estimated=False),
     )
     tool_call_missing = ModelReply(
-        tool_calls=(
-            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
-        ),
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
         usage=None,
     )
     tool_call_estimated = ModelReply(
-        tool_calls=(
-            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
-        ),
+        tool_calls=(ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),),
         usage=UsageMetrics(100, 20, 120, 5, is_estimated=True),
     )
     final_ok = ModelReply(
@@ -303,9 +388,7 @@ def test_usage_completeness_marks_partial_or_estimated_turns(
         retriever=_FakeRetriever((CHUNK,)),
     )
     assert res_present_missing.status == "answered"
-    assert res_present_missing.usage == UsageMetrics(
-        100, 20, 120, 5, is_estimated=True
-    )
+    assert res_present_missing.usage == UsageMetrics(100, 20, 120, 5, is_estimated=True)
 
     # 2. Missing -> present
     res_missing_present = run(
@@ -327,9 +410,7 @@ def test_usage_completeness_marks_partial_or_estimated_turns(
         retriever=_FakeRetriever((CHUNK,)),
     )
     assert res_one_estimated.status == "answered"
-    assert res_one_estimated.usage == UsageMetrics(
-        350, 50, 400, 15, is_estimated=True
-    )
+    assert res_one_estimated.usage == UsageMetrics(350, 50, 400, 15, is_estimated=True)
 
     # 4. All turns exact -> is_estimated=False
     res_all_exact = run(
@@ -444,9 +525,7 @@ def test_usage_recorded_before_post_call_deadline_cancel_and_malformed_exits() -
     assert res_deadline_exact.status == "budget_exhausted"
     assert res_deadline_exact.reason_code == "deadline_exceeded"
     assert res_deadline_exact.answer is None
-    assert res_deadline_exact.usage == UsageMetrics(
-        350, 50, 400, 0, is_estimated=False
-    )
+    assert res_deadline_exact.usage == UsageMetrics(350, 50, 400, 0, is_estimated=False)
 
     # 2. Deadline exceeded right as turn 2 returns with missing usage -> 120 estimated
     expired_flag = {"expired": False}

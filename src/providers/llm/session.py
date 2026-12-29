@@ -51,6 +51,52 @@ class RequestLlmSession:
         self._budget = budget
         self._failed = False
         self._gate = Lock()
+        self._runner: asyncio.Runner | None = None
+
+    def _run_coro(self, coro):
+        if self._runner is None:
+            self._runner = asyncio.Runner()
+            self._runner.__enter__()
+        return self._runner.run(coro)
+
+    def close(self) -> None:
+        """Close both provider transports before closing the session event loop."""
+        runner = self._runner
+        self._runner = None
+        try:
+            if runner is not None:
+                runner.run(self._close_providers_safely())
+        finally:
+            self._provider = None
+            self._fallback_provider = None
+            if runner is not None:
+                runner.close()
+
+    def __enter__(self) -> "RequestLlmSession":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        runner = getattr(self, "_runner", None)
+        if runner is None:
+            return
+        self._runner = None
+        for name in ("_provider", "_fallback_provider"):
+            close = getattr(getattr(self, name, None), "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                runner.close()
+            except Exception:
+                pass
 
     @property
     def active_target(self) -> tuple[str, str] | None:
@@ -75,7 +121,7 @@ class RequestLlmSession:
                 raise LlmUnavailableError()
             if self._factory is None:
                 raise LlmConfigurationError("missing_credentials")
-            return asyncio.run(self._complete(request))
+            return self._run_coro(self._complete(request))
         except BaseException:
             self._failed = True
             raise
@@ -108,7 +154,7 @@ class RequestLlmSession:
                 raise LlmUnavailableError()
             if self._factory is None:
                 raise LlmConfigurationError("missing_credentials")
-            return asyncio.run(
+            return self._run_coro(
                 self._complete_stream(
                     request, on_delta=on_delta, cancel_event=cancel_event
                 )
@@ -241,7 +287,6 @@ class RequestLlmSession:
         except Exception:
             raise LlmUnavailableError() from None
         finally:
-            await self._close_providers_safely()
             self._budget.charge(max(0.0, self._budget.clock() - started))
 
     async def _stream_with_provider(
@@ -398,16 +443,19 @@ class RequestLlmSession:
         except Exception:
             raise LlmUnavailableError() from None
         finally:
-            await self._close_providers_safely()
             self._budget.charge(max(0.0, self._budget.clock() - started))
 
     async def _close_providers_safely(self) -> None:
-        # Each complete/complete_stream call runs inside its own asyncio.run() loop;
-        # closing here prevents socket leaks and cross-loop "Event loop is closed".
-        for p in (self._provider, self._fallback_provider):
-            close_fn = getattr(p, "aclose", None)
-            if callable(close_fn):
-                try:
-                    await close_fn()
-                except Exception:
-                    pass
+        providers = (self._provider, self._fallback_provider)
+        for index, provider in enumerate(providers):
+            if provider is None or (index == 1 and provider is providers[0]):
+                continue
+            try:
+                aclose = getattr(provider, "aclose", None)
+                close = getattr(provider, "close", None)
+                if callable(aclose):
+                    await aclose()
+                elif callable(close):
+                    close()
+            except Exception:
+                logger.debug("LLM provider cleanup failed", exc_info=True)

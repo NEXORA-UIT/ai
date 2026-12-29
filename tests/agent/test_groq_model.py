@@ -336,13 +336,14 @@ def test_smoke_success_prints_tool_call_count(monkeypatch, capsys):
     assert "status=answered; tool_calls=1; citations=1" in capsys.readouterr().out
 
 
-def test_multiple_calls_reach_runner_protocol_guard():
+def test_multiple_calls_with_repeated_query_hit_budget_guard():
     wire = Wire(completed(function_call(), function_call("call_2")))
     retriever = FakeRetriever()
     result = execute(wire, retriever)
-    assert_stopped(result, "protocol_error")
-    assert result.reason_code == "multiple_tool_calls"
-    assert not retriever.calls
+    assert_stopped(result, "budget_exhausted")
+    assert result.reason_code == "repeated_query"
+    # Pre-check failure on call #2 must prevent call #1 from executing.
+    assert len(retriever.calls) == 0
 
 
 def test_new_run_does_not_reuse_previous_board_transcript():

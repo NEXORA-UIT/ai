@@ -96,7 +96,7 @@ class StreamingFakeModel:
         return reply
 
 
-def test_history_role_domain_and_single_tool_instruction_in_prompt() -> None:
+def test_history_role_domain_and_parallel_tool_instruction_in_prompt() -> None:
     model = StreamingFakeModel(
         ModelReply(tool_calls=(ToolCall("c1", "get_board_members_workload", "{}"),)),
         ModelReply("An (Marketing Lead) has 2 active cards."),
@@ -118,7 +118,7 @@ def test_history_role_domain_and_single_tool_instruction_in_prompt() -> None:
     assert res.status == "answered"
     msgs, tool_names = model.calls[0]
     assert msgs[0].role == "system"
-    assert "Call at most one tool per turn." in msgs[0].content
+    assert "up to 3 independent read-only tools in parallel" in msgs[0].content
     assert "MEMBER" in msgs[0].content
     assert "read-only" in msgs[0].content.lower()
     assert "MARKETING" in msgs[0].content
@@ -232,6 +232,8 @@ def test_extended_runtime_profile_for_stream_and_multi_turn(monkeypatch) -> None
     captured_session: dict = {}
 
     class DummySession:
+        active_target = None
+
         def complete(self, req):
             return ModelReply("stop")
 

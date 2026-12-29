@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import threading
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from uuid import UUID, uuid4
 
@@ -53,6 +55,7 @@ from src.agent.github_tools import (
     github_activity_tool_schema,
     github_overview_tool_schema,
     github_read_file_tool_schema,
+    redact_secrets,
     resolve_allowed_repo,
     validate_activity_args,
     validate_overview_args,
@@ -62,11 +65,13 @@ from src.agent.github_tools import (
 from src.agent.models import BoardSummary, CardSummary
 from src.agent.proposal_tools import (
     MAX_PROPOSALS_PER_TURN,
+    MAX_SEMANTIC_DEDUP_CANDIDATES,
     PROPOSAL_TOOL_NAME,
     ProposalValidationError,
     build_proposed_action,
     format_proposal_error,
     format_proposed_action_ack,
+    normalize_title_tokens,
     parse_proposal_envelope,
     proposal_tool_schema,
 )
@@ -88,6 +93,7 @@ from src.agent.tools import (
     tool_schema,
     validate_query,
 )
+from src.embedding.gemini import GeminiEmbedder
 from src.observability.langfuse_trace import TraceRecord, emit_trace_safely
 from src.persistence.board_index import board_kb_operation
 from src.providers.gemini.client import DEFAULT_GEMINI_CHAT_MODEL
@@ -101,6 +107,10 @@ from src.providers.llm.factory import (
 from src.validation import BOARD_ID_INVALID_UUID, QUESTION_TEXT_REQUIRED
 
 logger = logging.getLogger("uvicorn.error")
+
+# Total wall-clock budget for the single pre-embed call made outside state_lock.
+PROPOSAL_EMBED_DEADLINE_SECONDS = 5.0
+PROPOSAL_EMBED_MAX_TEXTS = 128
 
 
 class AgentModelConfigurationError(RuntimeError):
@@ -151,14 +161,20 @@ def build_default_tool_registry(
     github_provider: GitHubDataProvider | None = None,
     github_repos: Sequence[GitHubRepoSummary] = (),
     user_role: str | None = None,
+    proposal_embedder: object | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
+    state_lock = threading.Lock()
     summary_cache: list[BoardSummary] = []
     cards_by_id: dict[str, CardSummary] = {}
-    all_cards_loaded = False
+    cards_fetched = False  # a fetch was attempted (possibly truncated)
+    embedder_disabled = False
+    embedding_in_progress = False
     members_cache: list[tuple] = []
     proposed_count = 0
     proposed_cards: list[CardSummary] = []
+    embedding_cache: dict[str, Sequence[float]] = {}
 
     def _record_cards(cards: Sequence[CardSummary]) -> None:
         for card in cards:
@@ -189,8 +205,9 @@ def build_default_tool_registry(
             summary = board_provider.get_board_summary(ctx.board_id)
             board_id = check_board_scope(summary.board_id, ctx.board_id)
             scoped = replace(summary, board_id=board_id)
-            summary_cache.clear()
-            summary_cache.append(scoped)
+            with state_lock:
+                summary_cache.clear()
+                summary_cache.append(scoped)
             return ToolExecutionResult(
                 content=format_board_summary(
                     scoped, include_ids=(user_role in _PROPOSAL_ROLES)
@@ -217,7 +234,8 @@ def build_default_tool_registry(
                 is_overdue=parsed.get("is_overdue"),
                 limit=parsed.get("limit", 20),
             )
-            _record_cards(search_res.cards)
+            with state_lock:
+                _record_cards(search_res.cards)
             return ToolExecutionResult(
                 evidence_cards=search_res.cards,
                 is_empty_result=search_res.total_count == 0,
@@ -261,8 +279,9 @@ def build_default_tool_registry(
             except BoardContextToolError as exc:
                 return ToolExecutionResult(content=format_context_tool_error(exc))
             check_board_scope(workload.board_id, ctx.board_id)
-            members_cache.clear()
-            members_cache.append(workload.members)
+            with state_lock:
+                members_cache.clear()
+                members_cache.append(workload.members)
             return ToolExecutionResult(
                 content=format_members_workload_result(
                     workload, include_ids=(user_role in _PROPOSAL_ROLES)
@@ -430,24 +449,36 @@ def build_default_tool_registry(
         def _handle_propose_action(
             ctx: RequestContext, args: str, lim: Limits
         ) -> ToolExecutionResult:
-            nonlocal all_cards_loaded, proposed_count
-            if proposed_count >= MAX_PROPOSALS_PER_TURN:
-                return ToolExecutionResult(
-                    content=format_proposal_error(
-                        ProposalValidationError(
-                            "proposal_limit_reached",
-                            f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
-                            "per turn reached.",
-                        )
-                    )
-                )
+            nonlocal cards_fetched, embedder_disabled, embedding_in_progress
+            nonlocal proposed_count
             try:
                 action_type, _summary, payload = parse_proposal_envelope(args)
             except ProposalValidationError as exc:
                 return ToolExecutionResult(content=format_proposal_error(exc))
 
-            # Fail-closed lazy context fetches for required checks.
-            if _payload_requests_list(action_type, payload) and not summary_cache:
+            # Check flags under lock, perform slow HTTP/DB fetches OUTSIDE state_lock.
+            with state_lock:
+                if proposed_count >= MAX_PROPOSALS_PER_TURN:
+                    return ToolExecutionResult(
+                        content=format_proposal_error(
+                            ProposalValidationError(
+                                "proposal_limit_reached",
+                                f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
+                                "per turn reached.",
+                            )
+                        )
+                    )
+                need_summary = (
+                    _payload_requests_list(action_type, payload) and not summary_cache
+                )
+                need_cards = not cards_fetched
+                need_members = (
+                    _payload_requests_assignees(action_type, payload)
+                    and not members_cache
+                )
+
+            fetched_summary: BoardSummary | None = None
+            if need_summary:
                 if board_provider is None:
                     return _unavailable(
                         "Board lists are unavailable to validate target list."
@@ -455,31 +486,63 @@ def build_default_tool_registry(
                 try:
                     summary = board_provider.get_board_summary(ctx.board_id)
                     board_id = check_board_scope(summary.board_id, ctx.board_id)
+                    fetched_summary = replace(summary, board_id=board_id)
                 except EvidenceScopeError:
                     raise
                 except Exception:
                     return _unavailable(
                         "Board lists could not be loaded to validate target list."
                     )
-                summary_cache.append(replace(summary, board_id=board_id))
 
-            if not all_cards_loaded:
+            fetched_cards_all: list[CardSummary] = []
+            cards_truncated = False
+            if need_cards:
                 if board_provider is None:
                     return _unavailable(
                         "Board cards are unavailable to validate duplicates/snapshots."
                     )
                 try:
-                    fetched = board_provider.search_board_cards(ctx.board_id, limit=50)
+                    sig = inspect.signature(board_provider.search_board_cards)
+                    supports_offset = "offset" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                    page_size = 200
+                    max_pages = 20
+                    offset = 0
+                    seen_page_ids: set[str] = set()
+                    for _ in range(max_pages):
+                        if supports_offset:
+                            fetched = board_provider.search_board_cards(
+                                ctx.board_id, limit=page_size, offset=offset
+                            )
+                        else:
+                            fetched = board_provider.search_board_cards(
+                                ctx.board_id, limit=page_size
+                            )
+                        new_cards = [
+                            c for c in fetched.cards if c.id not in seen_page_ids
+                        ]
+                        for c in new_cards:
+                            seen_page_ids.add(c.id)
+                            fetched_cards_all.append(c)
+                        if not fetched.has_more:
+                            break
+                        if not supports_offset or not new_cards:
+                            cards_truncated = True
+                            break
+                        offset += len(fetched.cards)
+                    else:
+                        cards_truncated = True
                 except EvidenceScopeError:
                     raise
                 except Exception:
                     return _unavailable(
                         "Board cards could not be loaded for proposal validation."
                     )
-                _record_cards(fetched.cards)
-                all_cards_loaded = True
 
-            if _payload_requests_assignees(action_type, payload) and not members_cache:
+            fetched_members: tuple | None = None
+            if need_members:
                 if board_context_provider is None:
                     return _unavailable(
                         "Member workload data is unavailable to validate assignees."
@@ -487,6 +550,7 @@ def build_default_tool_registry(
                 try:
                     workload = board_context_provider.get_members_workload(ctx.board_id)
                     check_board_scope(workload.board_id, ctx.board_id)
+                    fetched_members = workload.members
                 except EvidenceScopeError:
                     raise
                 except Exception:
@@ -494,52 +558,116 @@ def build_default_tool_registry(
                         "Member workload data could not be loaded to validate "
                         "assignees."
                     )
-                members_cache.append(workload.members)
 
-            board_lists = summary_cache[0].lists if summary_cache else ()
-            members = members_cache[0] if members_cache else ()
-            existing_cards = tuple(cards_by_id.values())
-            duplicate_check_cards = (*existing_cards, *proposed_cards)
-
-            try:
-                action = build_proposed_action(
-                    args,
-                    proposal_index=proposed_count + 1,
-                    board_lists=board_lists,
-                    existing_cards=existing_cards,
-                    members=members,
-                    duplicate_check_cards=duplicate_check_cards,
-                )
-            except ProposalValidationError as exc:
-                return ToolExecutionResult(content=format_proposal_error(exc))
-
-            proposed_count += 1
-            if action.action_type == "CREATE_CARD":
-                proposed_cards.append(
-                    CardSummary(
-                        action.client_proposal_id,
-                        str(action.payload_json["title"]),
-                        "MEDIUM",
-                        "TODO",
-                        "",
+            # Pre-embed OUTSIDE state_lock with one short total deadline so a slow
+            # cloud embedder can never stall sibling tool threads.
+            texts: list[str] = []
+            with state_lock:
+                if (
+                    proposal_embedder is not None
+                    and not embedder_disabled
+                    and not embedding_in_progress
+                ):
+                    known = {
+                        c.id: c for c in (*cards_by_id.values(), *fetched_cards_all)
+                    }
+                    texts = _proposal_embed_texts(
+                        action_type,
+                        payload,
+                        [*known.values(), *proposed_cards],
+                        set(embedding_cache),
                     )
-                )
-            elif action.action_type == "CREATE_CARDS_BATCH":
-                for item in action.payload_json.get("items", ()):
-                    if isinstance(item, dict) and isinstance(item.get("title"), str):
-                        proposed_cards.append(
-                            CardSummary(
-                                str(item.get("clientKey") or action.client_proposal_id),
-                                item["title"],
-                                "MEDIUM",
-                                "TODO",
-                                "",
+                    embedding_in_progress = bool(texts)
+
+            if texts:
+                vectors = _embed_with_deadline(proposal_embedder, texts, cancel_event)
+                with state_lock:
+                    embedding_in_progress = False
+                    if vectors is None:
+                        embedder_disabled = True
+                    else:
+                        for text, vec in zip(texts, vectors, strict=True):
+                            embedding_cache[normalize_title_tokens(text)[0]] = vec
+
+            with state_lock:
+                if proposed_count >= MAX_PROPOSALS_PER_TURN:
+                    return ToolExecutionResult(
+                        content=format_proposal_error(
+                            ProposalValidationError(
+                                "proposal_limit_reached",
+                                f"Maximum of {MAX_PROPOSALS_PER_TURN} proposals "
+                                "per turn reached.",
                             )
                         )
-            return ToolExecutionResult(
-                content=format_proposed_action_ack(action),
-                proposed_actions=(action,),
-            )
+                    )
+                if fetched_summary is not None and not summary_cache:
+                    summary_cache.append(fetched_summary)
+                if need_cards and not cards_fetched:
+                    _record_cards(fetched_cards_all)
+                    cards_fetched = True
+                    if cards_truncated:
+                        logger.warning(
+                            "Board card fetch truncated (has_more without further "
+                            "pagination); duplicate checks are best-effort."
+                        )
+                if fetched_members is not None and not members_cache:
+                    members_cache.append(fetched_members)
+
+                board_lists = summary_cache[0].lists if summary_cache else ()
+                members = members_cache[0] if members_cache else ()
+                existing_cards = tuple(cards_by_id.values())
+                duplicate_check_cards = (*existing_cards, *proposed_cards)
+
+                try:
+                    action = build_proposed_action(
+                        args,
+                        proposal_index=proposed_count + 1,
+                        board_lists=board_lists,
+                        existing_cards=existing_cards,
+                        members=members,
+                        duplicate_check_cards=duplicate_check_cards,
+                        embedder=(
+                            _CacheOnlyEmbedder()
+                            if proposal_embedder is not None
+                            else None
+                        ),
+                        embedding_cache=embedding_cache,
+                    )
+                except ProposalValidationError as exc:
+                    return ToolExecutionResult(content=format_proposal_error(exc))
+
+                proposed_count += 1
+                if action.action_type == "CREATE_CARD":
+                    proposed_cards.append(
+                        CardSummary(
+                            action.client_proposal_id,
+                            str(action.payload_json["title"]),
+                            "MEDIUM",
+                            "TODO",
+                            "",
+                        )
+                    )
+                elif action.action_type == "CREATE_CARDS_BATCH":
+                    for item in action.payload_json.get("items", ()):
+                        if isinstance(item, dict) and isinstance(
+                            item.get("title"), str
+                        ):
+                            proposed_cards.append(
+                                CardSummary(
+                                    str(
+                                        item.get("clientKey")
+                                        or action.client_proposal_id
+                                    ),
+                                    item["title"],
+                                    "MEDIUM",
+                                    "TODO",
+                                    "",
+                                )
+                            )
+                return ToolExecutionResult(
+                    content=format_proposed_action_ack(action),
+                    proposed_actions=(action,),
+                )
 
         registry.register(
             PROPOSAL_TOOL_NAME,
@@ -740,6 +868,112 @@ def serialize_run_result_payload(
     return payload
 
 
+class _CacheOnlyEmbedder:
+    """Never touches the network: dedup reads vectors pre-seeded in the cache."""
+
+    def embed_texts(self, texts: Sequence[str]) -> list:
+        return []
+
+
+def _proposal_embed_texts(
+    action_type: str,
+    payload: dict,
+    pool: Sequence[CardSummary],
+    cached_keys: set[str],
+) -> list[str]:
+    """Titles still missing from the embedding cache for this proposal."""
+    if action_type == "CREATE_CARD":
+        raw_titles = [payload.get("title")]
+    elif action_type == "CREATE_CARDS_BATCH":
+        items = payload.get("items")
+        raw_titles = (
+            [i.get("title") for i in items if isinstance(i, dict)]
+            if isinstance(items, list)
+            else []
+        )
+    else:
+        return []
+    titles = [t for t in raw_titles if isinstance(t, str) and t.strip()]
+    if not titles:
+        return []
+    titles += [c.title for c in pool[-MAX_SEMANTIC_DEDUP_CANDIDATES:]]
+    seen = set(cached_keys)
+    out: list[str] = []
+    for title in titles:
+        key = normalize_title_tokens(title)[0]
+        if key and key not in seen:
+            seen.add(key)
+            out.append(title)
+    return out[:PROPOSAL_EMBED_MAX_TEXTS]
+
+
+def _embed_with_deadline(
+    embedder: object, texts: list[str], cancel_event: threading.Event | None = None
+) -> list | None:
+    """Allow at most one short attempt for proposal embeddings."""
+    embed_fn = getattr(embedder, "embed_texts", None)
+    if not callable(embed_fn) or (cancel_event is not None and cancel_event.is_set()):
+        return None
+    deadline = time.monotonic() + PROPOSAL_EMBED_DEADLINE_SECONDS
+    stop_embedding = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        sanitized_texts = [redact_secrets(text) for text in texts]
+        if isinstance(embedder, _LazyProposalEmbedder):
+            future = pool.submit(
+                embedder.embed_texts, sanitized_texts, stop_embedding, deadline
+            )
+        elif isinstance(embedder, GeminiEmbedder):
+            future = pool.submit(
+                embedder.embed_texts,
+                sanitized_texts,
+                batch_size=64,
+                cancel_event=stop_embedding,
+                deadline=deadline,
+            )
+        else:
+            future = pool.submit(embed_fn, sanitized_texts)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (cancel_event is not None and cancel_event.is_set()):
+                return None
+            completed, _ = wait([future], timeout=min(remaining, 0.1))
+            if completed:
+                vectors = list(future.result())
+                break
+        if len(vectors) != len(texts):
+            logger.warning(
+                "Proposal embedding count mismatch; using lexical duplicate check."
+            )
+            return None
+        return vectors
+    except Exception as exc:
+        logger.warning(
+            "Proposal pre-embed unavailable (%s); using lexical duplicate check.",
+            type(exc).__name__,
+        )
+        return None
+    finally:
+        stop_embedding.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+class _LazyProposalEmbedder:
+    """Defer loading the default embedder until semantic dedup actually runs."""
+
+    def embed_texts(
+        self, texts: Sequence[str], cancel_event: threading.Event, deadline: float
+    ):
+        from src.retrieval.dense import get_default_embedder
+
+        return get_default_embedder().embed_texts(
+            list(texts),
+            batch_size=64,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
+
+
 @board_kb_operation
 def chat_with_agent(
     question: str,
@@ -762,6 +996,7 @@ def chat_with_agent(
     clock: Callable[[], float] = time.monotonic,
     on_event: Callable[[str, dict[str, object]], None] | None = None,
     cancel_event: threading.Event | None = None,
+    proposal_embedder: object | None = None,
 ) -> RunResult:
     """Run bounded Agent chat against authorized Board and optional GitHub tools."""
     if not isinstance(question, str) or not question.strip():
@@ -799,6 +1034,7 @@ def chat_with_agent(
         active_github_provider = _resolve_github_provider()
         should_close_github = active_github_provider is not None
 
+    owned_llm_session = None
     try:
         active_github_repos: tuple[GitHubRepoSummary, ...] = ()
         if (
@@ -850,6 +1086,11 @@ def chat_with_agent(
             or active_context_provider is not None
             or has_github_tools
         ):
+            effective_proposal_embedder = (
+                proposal_embedder
+                if proposal_embedder is not None
+                else (_LazyProposalEmbedder() if has_proposal_tools else None)
+            )
             active_registry = build_default_tool_registry(
                 retriever=active_retriever,
                 board_provider=active_board_provider,
@@ -857,10 +1098,11 @@ def chat_with_agent(
                 github_provider=active_github_provider if has_github_tools else None,
                 github_repos=active_github_repos,
                 user_role=user_role,
+                proposal_embedder=effective_proposal_embedder,
+                cancel_event=cancel_event,
             )
 
         active_model = model
-        active_session = None
         active_provider_name: str | None = None
         active_model_name: str = (
             os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
@@ -877,13 +1119,13 @@ def chat_with_agent(
                     if has_proposal_tools
                     else (45.0 if has_extended_profile else 30.0)
                 )
-                active_session = create_llm_session(
+                owned_llm_session = create_llm_session(
                     clock=clock,
                     llm_config=llm_config,
                     thinking_level=thinking_level,
                     budget_seconds=budget_seconds,
                 )
-                active_model = SessionModel(active_session)
+                active_model = SessionModel(owned_llm_session)
             except LlmConfigurationError:
                 raise AgentModelConfigurationError(
                     "AI model is not configured"
@@ -928,8 +1170,11 @@ def chat_with_agent(
             on_event=_wrapped_on_event if on_event is not None else None,
             cancel_event=cancel_event,
         )
-        if active_session is not None and active_session.active_target is not None:
-            active_provider_name, active_model_name = active_session.active_target
+        if (
+            owned_llm_session is not None
+            and owned_llm_session.active_target is not None
+        ):
+            active_provider_name, active_model_name = owned_llm_session.active_target
         e2e_ms = (time.perf_counter() - turn_started) * 1000
         if on_event is not None:
             if result.status in _STREAM_ERROR_STATUSES:
@@ -975,6 +1220,8 @@ def chat_with_agent(
         )
         return result
     finally:
+        if owned_llm_session is not None and hasattr(owned_llm_session, "close"):
+            owned_llm_session.close()
         if should_close_provider and hasattr(active_board_provider, "close"):
             active_board_provider.close()
         if should_close_context and hasattr(active_context_provider, "close"):

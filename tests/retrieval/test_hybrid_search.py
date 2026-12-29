@@ -173,7 +173,7 @@ def test_hybrid_propagates_channel_errors_without_returning_partial_results(
         ("valid", "not-a-uuid", 5),
         ("valid", _BOARD_A, 0),
         ("valid", _BOARD_A, True),
-        ("valid", _BOARD_A, 21),
+        ("valid", _BOARD_A, 41),
     ],
     ids=["blank-question", "bad-board", "zero-k", "boolean-k", "over-cap-k"],
 )

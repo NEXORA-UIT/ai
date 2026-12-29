@@ -119,11 +119,14 @@ class PostgresBoardDataProvider(BoardDataProvider):
         priority: str | None = None,
         is_overdue: bool | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> CardSearchResult:
-        clamped_limit = min(max(limit, 1), 50)
+        clamped_limit = min(max(limit, 1), 200)
+        clamped_offset = max(offset, 0)
         params: dict[str, object] = {
             "board_id": board_id,
             "fetch_limit": clamped_limit + 1,
+            "fetch_offset": clamped_offset,
         }
 
         where_clauses = [
@@ -182,7 +185,8 @@ class PostgresBoardDataProvider(BoardDataProvider):
             JOIN "List" l ON c."listId" = l."id"
             WHERE {where_sql}
             ORDER BY c."position" ASC, c."createdAt" ASC, c."id" ASC
-            LIMIT %(fetch_limit)s;
+            LIMIT %(fetch_limit)s
+            OFFSET %(fetch_offset)s;
         """
 
         with psycopg.connect(

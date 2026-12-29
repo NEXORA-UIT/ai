@@ -22,6 +22,7 @@ class BoardDataProvider(Protocol):
         priority: str | None = None,
         is_overdue: bool | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> CardSearchResult:
         """Search and filter board cards within the designated board."""
         ...

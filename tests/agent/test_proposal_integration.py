@@ -386,6 +386,8 @@ def test_proposal_limit_and_extended_runtime_profile(monkeypatch) -> None:
     captured_session: dict = {}
 
     class DummySession:
+        active_target = None
+
         def complete(self, req):
             return ModelReply("stop")
 

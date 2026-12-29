@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "pgvector>=0.3.0",
     "psycopg[binary]>=3.2,<4",
+    "psycopg-pool>=3.2,<4",
     "python-multipart>=0.0.20,<1",
     "rank-bm25==0.2.2",
     "tiktoken>=0.12,<1",

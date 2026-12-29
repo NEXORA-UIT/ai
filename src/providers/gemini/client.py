@@ -1,9 +1,12 @@
 """Single-attempt GenerateContent adapter; only the runner executes tools."""
 
+import asyncio
 import json
+import logging
 import math
 import os
 import re
+import threading
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -27,6 +30,8 @@ from src.providers.llm.contracts import (
     LlmRequest,
     LlmTransportError,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite"
 _VALID_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -98,22 +103,22 @@ def _history(messages: tuple[Message, ...]) -> tuple[list[types.Content], str]:
             name = call_names.get(message.tool_call_id or "")
             if not name:
                 raise LlmProtocolError()
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[
-                        types.Part(
-                            function_response=types.FunctionResponse(
-                                id=native_ids.get(
-                                    message.tool_call_id, message.tool_call_id
-                                ),
-                                name=name,
-                                response={"result": message.content},
-                            )
-                        )
-                    ],
+            fr_part = types.Part(
+                function_response=types.FunctionResponse(
+                    id=native_ids.get(message.tool_call_id, message.tool_call_id),
+                    name=name,
+                    response={"result": message.content},
                 )
             )
+            if (
+                contents
+                and contents[-1].role == "user"
+                and contents[-1].parts
+                and all(p.function_response is not None for p in contents[-1].parts)
+            ):
+                contents[-1].parts.append(fr_part)
+            else:
+                contents.append(types.Content(role="user", parts=[fr_part]))
         elif message.role == "user":
             contents.append(
                 types.Content(role="user", parts=[types.Part(text=message.content)])
@@ -214,6 +219,7 @@ class GeminiLlmProvider:
         thinking_level: str = "medium",
         client_factory: Callable | None = None,
         diagnostics: bool | None = None,
+        reuse_client: bool | None = None,
     ) -> None:
         if (
             not isinstance(api_key, str)
@@ -232,6 +238,87 @@ class GeminiLlmProvider:
             if diagnostics is None
             else diagnostics
         )
+        self._reuse_client = (
+            (client_factory is None and not self._diagnostics)
+            if reuse_client is None
+            else bool(reuse_client)
+        )
+        self._cached_client = None
+        self._cached_loop: asyncio.AbstractEventLoop | None = None
+
+    async def aclose(self) -> None:
+        """Close any cached genai.Client held for connection reuse."""
+        client = self._cached_client
+        cached_loop = self._cached_loop
+        self._cached_client = None
+        self._cached_loop = None
+        if client is not None:
+            try:
+                current_loop = asyncio.get_running_loop()
+                if cached_loop is current_loop and not cached_loop.is_closed():
+                    await client.aio.aclose()
+            finally:
+                client.close()
+
+    def close(self) -> None:
+        """Synchronously close the sync half of any cached genai.Client."""
+        client = self._cached_client
+        self._cached_client = None
+        self._cached_loop = None
+        if client is not None:
+            client.close()
+
+    @staticmethod
+    def _close_stale_client(client) -> None:
+        """Dispose a cached client bound to a different/closed event loop.
+
+        Closes the sync half and makes a best-effort attempt to release the
+        async half (`client.aio`) from a short-lived private loop so its
+        connection pool does not leak.
+        """
+
+        def _close_aio() -> None:
+            try:
+                asyncio.run(client.aio.aclose())
+            except Exception:
+                logger.debug("Stale Gemini aio client cleanup failed", exc_info=True)
+
+        thread = threading.Thread(target=_close_aio, daemon=True)
+        thread.start()
+        thread.join(timeout=5.0)
+        try:
+            client.close()
+        except Exception:
+            logger.debug("Stale Gemini client close failed", exc_info=True)
+
+    async def _acquire_client(self, *, timeout_seconds: float, diagnostic):
+        if not self._reuse_client:
+            return (
+                self._create_client(
+                    timeout_seconds=timeout_seconds, diagnostic=diagnostic
+                ),
+                True,
+            )
+        loop = asyncio.get_running_loop()
+        if (
+            self._cached_client is not None
+            and self._cached_loop is loop
+            and not loop.is_closed()
+        ):
+            return self._cached_client, False
+        stale = self._cached_client
+        if stale is not None:
+            self._cached_client = None
+            self._cached_loop = None
+            await asyncio.to_thread(self._close_stale_client, stale)
+            if self._cached_client is not None and self._cached_loop is loop:
+                return self._cached_client, False
+        client = self._create_client(
+            timeout_seconds=timeout_seconds, diagnostic=diagnostic
+        )
+        self._cached_client = client
+        self._cached_loop = loop
+        return client, False
 
     async def generate(
         self,
@@ -341,7 +428,7 @@ class GeminiLlmProvider:
 
     async def _generate(self, request, *, timeout_seconds, diagnostic):
         contents, config = self._prepare_request(request, diagnostic)
-        client = self._create_client(
+        client, should_close = await self._acquire_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )
         try:
@@ -364,17 +451,18 @@ class GeminiLlmProvider:
         except (ValidationError, ValueError, TypeError):
             raise LlmProtocolError() from None
         finally:
-            with diagnostic.phase("cleanup"):
-                try:
-                    await client.aio.aclose()
-                finally:
-                    client.close()
+            if should_close:
+                with diagnostic.phase("cleanup"):
+                    try:
+                        await client.aio.aclose()
+                    finally:
+                        client.close()
 
     async def _generate_stream(
         self, request, *, timeout_seconds, diagnostic, on_delta=None
     ) -> ModelReply:
         contents, config = self._prepare_request(request, diagnostic)
-        client = self._create_client(
+        client, should_close = await self._acquire_client(
             timeout_seconds=timeout_seconds, diagnostic=diagnostic
         )
         try:
@@ -466,8 +554,9 @@ class GeminiLlmProvider:
         except (ValidationError, ValueError, TypeError):
             raise LlmProtocolError() from None
         finally:
-            with diagnostic.phase("cleanup"):
-                try:
-                    await client.aio.aclose()
-                finally:
-                    client.close()
+            if should_close:
+                with diagnostic.phase("cleanup"):
+                    try:
+                        await client.aio.aclose()
+                    finally:
+                        client.close()

@@ -145,9 +145,9 @@ def test_search_rejects_result_from_another_board(
         {"question": " \t "},
         {"board_id": "not-a-uuid"},
         {"top_k": 0},
-        {"top_k": 6},
+        {"top_k": 21},
         {"candidate_k": 0},
-        {"candidate_k": 21},
+        {"candidate_k": 41},
         {"top_k": 4, "candidate_k": 3},
     ],
 )
