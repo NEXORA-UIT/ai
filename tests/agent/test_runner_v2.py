@@ -264,6 +264,144 @@ def test_usage_exposed_in_sse_done_and_rest_agent_chat(
     }
 
 
+def test_usage_completeness_marks_partial_or_estimated_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = RequestContext("req-usage-partial", BOARD_ID)
+    tool_call = ModelReply(
+        tool_calls=(
+            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
+        ),
+        usage=UsageMetrics(100, 20, 120, 5, is_estimated=False),
+    )
+    tool_call_missing = ModelReply(
+        tool_calls=(
+            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
+        ),
+        usage=None,
+    )
+    tool_call_estimated = ModelReply(
+        tool_calls=(
+            ToolCall("call-1", TOOL_NAME, json.dumps({"query": "deadline"})),
+        ),
+        usage=UsageMetrics(100, 20, 120, 5, is_estimated=True),
+    )
+    final_ok = ModelReply(
+        text="Deadline is December 1 [S1].",
+        usage=UsageMetrics(250, 30, 280, 10, is_estimated=False),
+    )
+    final_missing = ModelReply(
+        text="Deadline is December 1 [S1].",
+        usage=None,
+    )
+
+    # 1. Present -> missing
+    res_present_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, final_missing),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_present_missing.status == "answered"
+    assert res_present_missing.usage == UsageMetrics(
+        100, 20, 120, 5, is_estimated=True
+    )
+
+    # 2. Missing -> present
+    res_missing_present = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_missing, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_missing_present.status == "answered"
+    assert res_missing_present.usage == UsageMetrics(
+        250, 30, 280, 10, is_estimated=True
+    )
+
+    # 3. One estimated turn + one exact turn
+    res_one_estimated = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_estimated, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_one_estimated.status == "answered"
+    assert res_one_estimated.usage == UsageMetrics(
+        350, 50, 400, 15, is_estimated=True
+    )
+
+    # 4. All turns exact -> is_estimated=False
+    res_all_exact = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, final_ok),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_all_exact.status == "answered"
+    assert res_all_exact.usage == UsageMetrics(350, 50, 400, 15, is_estimated=False)
+
+    # 5. All turns missing -> usage=None
+    res_all_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call_missing, final_missing),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_all_missing.status == "answered"
+    assert res_all_missing.usage is None
+
+    # 6. Verify SSE done payload and REST /v1/agent/chat propagate partial/None usage
+    done_partial = serialize_run_result_payload(
+        res_present_missing,
+        board_id=BOARD_ID,
+        question="Deadline?",
+        is_persisted=False,
+    )
+    assert done_partial["usage"] == {
+        "prompt_tokens": 100,
+        "completion_tokens": 20,
+        "total_tokens": 120,
+        "thoughts_tokens": 5,
+        "is_estimated": True,
+    }
+    done_none = serialize_run_result_payload(
+        res_all_missing,
+        board_id=BOARD_ID,
+        question="Deadline?",
+        is_persisted=False,
+    )
+    assert "usage" not in done_none or done_none["usage"] is None
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", SERVICE_KEY)
+    monkeypatch.setattr(
+        "src.api.agent.board_kb_session", lambda _board_id: nullcontext()
+    )
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        "src.api.agent.chat_with_agent", lambda **kwargs: res_present_missing
+    )
+    rest_partial = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Deadline?", "board_id": str(uuid4())},
+    )
+    assert rest_partial.status_code == 200
+    assert rest_partial.json()["usage"]["is_estimated"] is True
+
+    monkeypatch.setattr(
+        "src.api.agent.chat_with_agent", lambda **kwargs: res_all_missing
+    )
+    rest_none = client.post(
+        "/v1/agent/chat",
+        headers=HEADERS,
+        json={"question": "Deadline?", "board_id": str(uuid4())},
+    )
+    assert rest_none.status_code == 200
+    assert rest_none.json()["usage"] is None
+
+
 def test_casual_greeting_avoids_english_false_positives_and_normalizes_nfd() -> None:
     import unicodedata
 

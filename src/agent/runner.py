@@ -581,6 +581,8 @@ def run(
     total_tokens_sum = 0
     total_thoughts_tokens = 0
     has_real_usage = False
+    has_missing_usage = False
+    has_estimated_usage = False
 
     def current_usage() -> UsageMetrics | None:
         if not has_real_usage:
@@ -590,7 +592,7 @@ def run(
             completion_tokens=total_completion_tokens,
             total_tokens=total_tokens_sum,
             thoughts_tokens=total_thoughts_tokens,
-            is_estimated=False,
+            is_estimated=has_missing_usage or has_estimated_usage,
         )
 
     def stop(status: str, reason: str | None = None) -> RunResult:
@@ -628,10 +630,13 @@ def run(
                 except TypeError:
                     reply = model.complete(tuple(messages), tool=tool_schemas[0])
         except TimeoutError:
+            has_missing_usage = True
             return stop("model_timeout")
         except ModelIncompleteError:
+            has_missing_usage = True
             return stop("model_incomplete")
         except Exception as exc:
+            has_missing_usage = True
             if type(exc).__name__ == "LlmCancelledError" or (
                 cancel_event is not None and cancel_event.is_set()
             ):
@@ -651,10 +656,14 @@ def run(
 
         if isinstance(reply.usage, UsageMetrics):
             has_real_usage = True
+            if reply.usage.is_estimated:
+                has_estimated_usage = True
             total_prompt_tokens += max(0, reply.usage.prompt_tokens)
             total_completion_tokens += max(0, reply.usage.completion_tokens)
             total_tokens_sum += max(0, reply.usage.total_tokens)
             total_thoughts_tokens += max(0, reply.usage.thoughts_tokens)
+        else:
+            has_missing_usage = True
 
         if not reply.tool_calls:
             if not tools_executed:
