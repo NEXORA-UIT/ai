@@ -180,3 +180,85 @@ def test_session_complete_stream_cancels_when_cancel_event_is_set() -> None:
         )
     assert deltas == ["one "]
     assert client.closed is True
+
+
+def test_generate_stream_skips_signature_only_part() -> None:
+    client = FakeStreamClient(
+        [
+            _chunk([types.Part(thought_signature=b"sig-only")]),
+            _chunk([types.Part(text="Ok [S1]")], finish_reason="STOP"),
+        ]
+    )
+    provider = GeminiLlmProvider(
+        api_key="test-key", client_factory=lambda **_kw: client
+    )
+    deltas: list[str] = []
+    reply = asyncio.run(
+        provider.generate_stream(
+            _agent_request(), timeout_seconds=10.0, on_delta=deltas.append
+        )
+    )
+    assert deltas == ["Ok [S1]"]
+    assert reply.text == "Ok [S1]"
+
+
+def test_generate_stream_retries_before_delta_and_not_after_delta() -> None:
+    attempts = 0
+
+    class SequencedStreamClient:
+        def __init__(self, error_first: bool, emit_before_error: bool = False):
+            self._error_first = error_first
+            self._emit_before_error = emit_before_error
+            self.closed = False
+            self.aio = SimpleNamespace(models=self, aclose=self._aclose)
+
+        async def _aclose(self) -> None:
+            self.closed = True
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def generate_content_stream(self, *, model, contents, config):
+            nonlocal attempts
+            attempts += 1
+            current = attempts
+
+            async def _iter():
+                if self._error_first and current == 1:
+                    if self._emit_before_error:
+                        yield _chunk([types.Part(text="half ")])
+                    raise errors.APIError(503, {"error": {"message": "overloaded"}})
+                yield _chunk([types.Part(text="clean [S1]")], finish_reason="STOP")
+
+            return _iter()
+
+    provider_retry = GeminiLlmProvider(
+        api_key="test-key", client_factory=lambda **_kw: SequencedStreamClient(True)
+    )
+    deltas: list[str] = []
+    reply = asyncio.run(
+        provider_retry.generate_stream(
+            _agent_request(), timeout_seconds=10.0, on_delta=deltas.append
+        )
+    )
+    assert attempts == 2
+    assert deltas == ["clean [S1]"]
+    assert reply.text == "clean [S1]"
+
+    attempts = 0
+    provider_no_retry = GeminiLlmProvider(
+        api_key="test-key",
+        client_factory=lambda **_kw: SequencedStreamClient(
+            True, emit_before_error=True
+        ),
+    )
+    partial: list[str] = []
+    with pytest.raises(LlmHttpError) as exc:
+        asyncio.run(
+            provider_no_retry.generate_stream(
+                _agent_request(), timeout_seconds=10.0, on_delta=partial.append
+            )
+        )
+    assert exc.value.status_code == 503
+    assert attempts == 1
+    assert partial == ["half "]

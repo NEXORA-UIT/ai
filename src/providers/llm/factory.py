@@ -162,6 +162,21 @@ def create_llm_session(
                 fallback_factory = _build_provider_factory(
                     fb_provider, fb_model, fb_key, thinking_level=thinking_level
                 )
+        elif llm_config is None:
+            raw_fb_model = os.environ.get("GEMINI_FALLBACK_MODEL", "").strip()
+            if raw_fb_model:
+                try:
+                    fb_model = normalize_gemini_model(raw_fb_model)
+                except LlmConfigurationError:
+                    logger.warning(
+                        "Ignoring invalid GEMINI_FALLBACK_MODEL configuration"
+                    )
+                else:
+                    if fb_model != model:
+                        fallback_target = ("gemini", fb_model)
+                        fallback_factory = _build_provider_factory(
+                            "gemini", fb_model, key, thinking_level=thinking_level
+                        )
     return RequestLlmSession(
         factory,
         budget=LlmBudget(max_seconds=budget_seconds, clock=clock),

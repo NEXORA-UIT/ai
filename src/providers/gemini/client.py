@@ -5,8 +5,10 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import threading
+import time
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -35,6 +37,37 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite"
 _VALID_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MAX_ATTEMPT_TIMEOUT_SECONDS = 25.0
+_MAX_RETRIES = 2
+_RETRY_BACKOFF_SECONDS = (0.5, 1.5)
+_MIN_RETRY_REMAINING_SECONDS = 2.0
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code in (429, 503)
+
+
+def _is_retryable_httpx_error(exc: httpx.HTTPError) -> bool:
+    return isinstance(
+        exc, (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError)
+    )
+
+
+def _retry_delay_seconds(attempt_index: int) -> float:
+    base = _RETRY_BACKOFF_SECONDS[min(attempt_index, len(_RETRY_BACKOFF_SECONDS) - 1)]
+    return base + random.uniform(0.0, 0.2)
+
+
+def _is_signature_only_part(part: types.Part) -> bool:
+    return (
+        part.text is None
+        and part.function_call is None
+        and part.inline_data is None
+        and part.file_data is None
+        and part.executable_code is None
+        and part.code_execution_result is None
+        and part.thought_signature is not None
+    )
 
 
 def normalize_gemini_model(model: object) -> str:
@@ -192,6 +225,8 @@ def _reply(response: types.GenerateContentResponse, *, kind: str) -> ModelReply:
             )
         elif part.text is not None:
             texts.append(part.text)
+        elif _is_signature_only_part(part):
+            continue
         else:
             raise LlmProtocolError()
     text = "".join(texts)
@@ -224,7 +259,7 @@ class GeminiLlmProvider:
         if (
             not isinstance(api_key, str)
             or not api_key.strip()
-            or thinking_level not in ("low", "medium", "high", "xhigh")
+            or thinking_level not in ("low", "medium", "high")
         ):
             raise LlmConfigurationError("invalid_provider_config")
         self._api_key = api_key.strip()
@@ -378,7 +413,7 @@ class GeminiLlmProvider:
                 contents, instructions = _history(request.messages)
                 config = types.GenerateContentConfig(
                     system_instruction=instructions or None,
-                    max_output_tokens=2048 if request.kind == "rag" else 4096,
+                    max_output_tokens=2048 if request.kind == "rag" else 8192,
                     thinking_config=types.ThinkingConfig(
                         thinking_level=self._thinking_level
                     ),
@@ -428,135 +463,201 @@ class GeminiLlmProvider:
 
     async def _generate(self, request, *, timeout_seconds, diagnostic):
         contents, config = self._prepare_request(request, diagnostic)
-        client, should_close = await self._acquire_client(
-            timeout_seconds=timeout_seconds, diagnostic=diagnostic
-        )
-        try:
-            with diagnostic.phase("generate"):
-                response = await client.aio.models.generate_content(
-                    model=self._model,
-                    contents=contents,
-                    config=config,
-                )
-            with diagnostic.phase("parse"):
-                return _reply(response, kind=request.kind)
-        except errors.APIError as exc:
-            if isinstance(exc.code, int) and 100 <= exc.code <= 599:
-                raise LlmHttpError(exc.code) from None
-            raise LlmProtocolError() from None
-        except httpx.TimeoutException:
-            raise TimeoutError("LLM provider timed out") from None
-        except httpx.HTTPError:
-            raise LlmTransportError() from None
-        except (ValidationError, ValueError, TypeError):
-            raise LlmProtocolError() from None
-        finally:
-            if should_close:
-                with diagnostic.phase("cleanup"):
-                    try:
-                        await client.aio.aclose()
-                    finally:
-                        client.close()
+        deadline = time.monotonic() + timeout_seconds
+        for attempt in range(_MAX_RETRIES + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("LLM provider timed out")
+            attempt_timeout = min(remaining, _MAX_ATTEMPT_TIMEOUT_SECONDS)
+            client, should_close = await self._acquire_client(
+                timeout_seconds=attempt_timeout, diagnostic=diagnostic
+            )
+            retryable_exc: Exception | None = None
+            try:
+                with diagnostic.phase("generate"):
+                    response = await client.aio.models.generate_content(
+                        model=self._model,
+                        contents=contents,
+                        config=config,
+                    )
+                with diagnostic.phase("parse"):
+                    return _reply(response, kind=request.kind)
+            except errors.APIError as exc:
+                if isinstance(exc.code, int) and 100 <= exc.code <= 599:
+                    mapped = LlmHttpError(exc.code)
+                    if _is_retryable_status(exc.code):
+                        retryable_exc = mapped
+                    else:
+                        raise mapped from None
+                else:
+                    raise LlmProtocolError() from None
+            except httpx.TimeoutException as exc:
+                mapped_timeout = TimeoutError("LLM provider timed out")
+                if _is_retryable_httpx_error(exc):
+                    retryable_exc = mapped_timeout
+                else:
+                    raise mapped_timeout from None
+            except httpx.HTTPError as exc:
+                mapped_transport = LlmTransportError()
+                if _is_retryable_httpx_error(exc):
+                    retryable_exc = mapped_transport
+                else:
+                    raise mapped_transport from None
+            except (ValidationError, ValueError, TypeError):
+                raise LlmProtocolError() from None
+            finally:
+                if should_close:
+                    with diagnostic.phase("cleanup"):
+                        try:
+                            await client.aio.aclose()
+                        finally:
+                            client.close()
+
+            remaining_after = deadline - time.monotonic()
+            if (
+                attempt >= _MAX_RETRIES
+                or remaining_after < _MIN_RETRY_REMAINING_SECONDS
+            ):
+                assert retryable_exc is not None
+                raise retryable_exc from None
+            delay = min(_retry_delay_seconds(attempt), max(0.0, remaining_after - 0.1))
+            if delay > 0:
+                await asyncio.sleep(delay)
 
     async def _generate_stream(
         self, request, *, timeout_seconds, diagnostic, on_delta=None
     ) -> ModelReply:
         contents, config = self._prepare_request(request, diagnostic)
-        client, should_close = await self._acquire_client(
-            timeout_seconds=timeout_seconds, diagnostic=diagnostic
-        )
-        try:
-            raw_parts: list[types.Part] = []
-            texts: list[str] = []
-            calls: list[ToolCall] = []
-            finish_reason = None
-            stream_usage: UsageMetrics | None = None
-            with diagnostic.phase("generate"):
-                stream = await client.aio.models.generate_content_stream(
-                    model=self._model,
-                    contents=contents,
-                    config=config,
-                )
-                async for chunk in stream:
-                    chunk_usage = _extract_usage_metadata(chunk)
-                    if chunk_usage is not None:
-                        stream_usage = chunk_usage
-                    candidates = chunk.candidates or []
-                    if len(candidates) > 1:
-                        raise LlmProtocolError()
-                    if not candidates:
-                        continue
-                    candidate = candidates[0]
-                    if candidate.finish_reason is not None:
-                        finish_reason = candidate.finish_reason
-                    if candidate.content and candidate.content.parts:
-                        for part in candidate.content.parts:
-                            raw_parts.append(part.model_copy(deep=True))
-                            if part.thought:
-                                continue
-                            if part.function_call is not None:
-                                call = part.function_call
-                                if (
-                                    request.kind != "agent"
-                                    or not call.name
-                                    or not isinstance(call.args, dict)
-                                ):
-                                    raise LlmProtocolError()
-                                call_id = call.id or f"gemini-{uuid4().hex}"
-                                calls.append(
-                                    ToolCall(
-                                        call_id,
-                                        call.name,
-                                        json.dumps(
-                                            call.args,
-                                            ensure_ascii=False,
-                                            separators=(",", ":"),
-                                            allow_nan=False,
-                                        ),
+        deadline = time.monotonic() + timeout_seconds
+        for attempt in range(_MAX_RETRIES + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("LLM provider timed out")
+            attempt_timeout = min(remaining, _MAX_ATTEMPT_TIMEOUT_SECONDS)
+            client, should_close = await self._acquire_client(
+                timeout_seconds=attempt_timeout, diagnostic=diagnostic
+            )
+            emitted_delta = False
+            retryable_exc: Exception | None = None
+            try:
+                raw_parts: list[types.Part] = []
+                texts: list[str] = []
+                calls: list[ToolCall] = []
+                finish_reason = None
+                stream_usage: UsageMetrics | None = None
+                with diagnostic.phase("generate"):
+                    stream = await client.aio.models.generate_content_stream(
+                        model=self._model,
+                        contents=contents,
+                        config=config,
+                    )
+                    async for chunk in stream:
+                        chunk_usage = _extract_usage_metadata(chunk)
+                        if chunk_usage is not None:
+                            stream_usage = chunk_usage
+                        candidates = chunk.candidates or []
+                        if len(candidates) > 1:
+                            raise LlmProtocolError()
+                        if not candidates:
+                            continue
+                        candidate = candidates[0]
+                        if candidate.finish_reason is not None:
+                            finish_reason = candidate.finish_reason
+                        if candidate.content and candidate.content.parts:
+                            for part in candidate.content.parts:
+                                raw_parts.append(part.model_copy(deep=True))
+                                if part.thought:
+                                    continue
+                                if part.function_call is not None:
+                                    call = part.function_call
+                                    if (
+                                        request.kind != "agent"
+                                        or not call.name
+                                        or not isinstance(call.args, dict)
+                                    ):
+                                        raise LlmProtocolError()
+                                    call_id = call.id or f"gemini-{uuid4().hex}"
+                                    calls.append(
+                                        ToolCall(
+                                            call_id,
+                                            call.name,
+                                            json.dumps(
+                                                call.args,
+                                                ensure_ascii=False,
+                                                separators=(",", ":"),
+                                                allow_nan=False,
+                                            ),
+                                        )
                                     )
-                                )
-                            elif part.text is not None:
-                                texts.append(part.text)
-                                if on_delta is not None and part.text:
-                                    on_delta(part.text)
-                            else:
-                                raise LlmProtocolError()
-            with diagnostic.phase("parse"):
-                if finish_reason in ("MAX_TOKENS", "CONTINUATION"):
-                    raise ModelIncompleteError("provider_incomplete")
-                if finish_reason != "STOP":
-                    raise LlmProtocolError()
-                text = "".join(texts)
-                if not text.strip() and not calls:
-                    raise LlmProtocolError()
-                content = types.Content(role="model", parts=raw_parts)
-                return ModelReply(
-                    text,
-                    tuple(calls),
-                    (
-                        {
-                            "provider": "gemini",
-                            "content": content.model_dump(
-                                mode="json", exclude_none=True
-                            ),
-                        },
-                    ),
-                    usage=stream_usage,
-                )
-        except errors.APIError as exc:
-            if isinstance(exc.code, int) and 100 <= exc.code <= 599:
-                raise LlmHttpError(exc.code) from None
-            raise LlmProtocolError() from None
-        except httpx.TimeoutException:
-            raise TimeoutError("LLM provider timed out") from None
-        except httpx.HTTPError:
-            raise LlmTransportError() from None
-        except (ValidationError, ValueError, TypeError):
-            raise LlmProtocolError() from None
-        finally:
-            if should_close:
-                with diagnostic.phase("cleanup"):
-                    try:
-                        await client.aio.aclose()
-                    finally:
-                        client.close()
+                                elif part.text is not None:
+                                    texts.append(part.text)
+                                    if on_delta is not None and part.text:
+                                        emitted_delta = True
+                                        on_delta(part.text)
+                                elif _is_signature_only_part(part):
+                                    continue
+                                else:
+                                    raise LlmProtocolError()
+                with diagnostic.phase("parse"):
+                    if finish_reason in ("MAX_TOKENS", "CONTINUATION"):
+                        raise ModelIncompleteError("provider_incomplete")
+                    if finish_reason != "STOP":
+                        raise LlmProtocolError()
+                    text = "".join(texts)
+                    if not text.strip() and not calls:
+                        raise LlmProtocolError()
+                    content = types.Content(role="model", parts=raw_parts)
+                    return ModelReply(
+                        text,
+                        tuple(calls),
+                        (
+                            {
+                                "provider": "gemini",
+                                "content": content.model_dump(
+                                    mode="json", exclude_none=True
+                                ),
+                            },
+                        ),
+                        usage=stream_usage,
+                    )
+            except errors.APIError as exc:
+                if isinstance(exc.code, int) and 100 <= exc.code <= 599:
+                    mapped = LlmHttpError(exc.code)
+                    if not emitted_delta and _is_retryable_status(exc.code):
+                        retryable_exc = mapped
+                    else:
+                        raise mapped from None
+                else:
+                    raise LlmProtocolError() from None
+            except httpx.TimeoutException as exc:
+                mapped_timeout = TimeoutError("LLM provider timed out")
+                if not emitted_delta and _is_retryable_httpx_error(exc):
+                    retryable_exc = mapped_timeout
+                else:
+                    raise mapped_timeout from None
+            except httpx.HTTPError as exc:
+                mapped_transport = LlmTransportError()
+                if not emitted_delta and _is_retryable_httpx_error(exc):
+                    retryable_exc = mapped_transport
+                else:
+                    raise mapped_transport from None
+            except (ValidationError, ValueError, TypeError):
+                raise LlmProtocolError() from None
+            finally:
+                if should_close:
+                    with diagnostic.phase("cleanup"):
+                        try:
+                            await client.aio.aclose()
+                        finally:
+                            client.close()
+
+            remaining_after = deadline - time.monotonic()
+            if (
+                attempt >= _MAX_RETRIES
+                or remaining_after < _MIN_RETRY_REMAINING_SECONDS
+            ):
+                assert retryable_exc is not None
+                raise retryable_exc from None
+            delay = min(_retry_delay_seconds(attempt), max(0.0, remaining_after - 0.1))
+            if delay > 0:
+                await asyncio.sleep(delay)

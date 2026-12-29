@@ -118,6 +118,7 @@ def test_constructor_is_lazy():
         {"api_key": "test", "model": "other"},
         {"api_key": "test", "model": "gemini-3.8/bad"},
         {"api_key": "test", "thinking_level": "invalid"},
+        {"api_key": "test", "thinking_level": "xhigh"},
     ],
 )
 def test_invalid_configuration_is_typed(kwargs):
@@ -189,7 +190,7 @@ def test_agent_only_supplied_tools_and_no_automatic_execution():
     declarations = body["tools"][0]["functionDeclarations"]
     assert [d["name"] for d in declarations] == [TOOL_NAME]
     assert declarations[0]["parameters_json_schema"] == tool_schema(100)["parameters"]
-    assert body["generationConfig"]["maxOutputTokens"] == 4096
+    assert body["generationConfig"]["maxOutputTokens"] == 8192
     assert "responseMimeType" not in body["generationConfig"]
     assert (
         len(wire.requests) == 1
@@ -260,7 +261,7 @@ def test_other_provider_metadata_ignored_and_canonical_history_retained():
     assert body["contents"][2]["parts"][0]["functionResponse"]["id"] == "foreign-1"
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 503])
+@pytest.mark.parametrize("status", [401, 403, 404, 500])
 def test_http_status_preserved_without_sdk_retries(status):
     wire = Wire(
         (status, {"error": {"code": status, "message": "secret provider payload"}})
@@ -271,6 +272,53 @@ def test_http_status_preserved_without_sdk_retries(status):
     assert exc.value.status_code == status
     assert "secret" not in str(exc.value)
     assert len(wire.requests) == 1
+    wire.assert_closed()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retryable_http_status_retries_up_to_two_times_and_succeeds(status):
+    wire = Wire(
+        (status, {"error": {"code": status, "message": "busy"}}),
+        (status, {"error": {"code": status, "message": "still busy"}}),
+        response([{"text": "Recovered [S1]"}]),
+    )
+    reply = asyncio.run(wire.provider().generate(agent(), timeout_seconds=10))
+    assert reply.text == "Recovered [S1]"
+    assert len(wire.requests) == 3
+    wire.assert_closed()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retryable_http_status_stops_after_two_retries(status):
+    wire = Wire(
+        (status, {"error": {"code": status, "message": "secret"}}),
+        (status, {"error": {"code": status, "message": "secret"}}),
+        (status, {"error": {"code": status, "message": "secret"}}),
+    )
+    with pytest.raises(LlmHttpError) as exc:
+        asyncio.run(wire.provider().generate(agent(), timeout_seconds=10))
+    assert exc.value.status_code == status
+    assert "secret" not in str(exc.value)
+    assert len(wire.requests) == 3
+    wire.assert_closed()
+
+
+def test_retry_skipped_when_remaining_timeout_below_threshold():
+    wire = Wire((503, {"error": {"code": 503, "message": "busy"}}))
+    with pytest.raises(LlmHttpError) as exc:
+        asyncio.run(wire.provider().generate(agent(), timeout_seconds=1.5))
+    assert exc.value.status_code == 503
+    assert len(wire.requests) == 1
+    wire.assert_closed()
+
+
+def test_thought_signature_only_part_is_ignored():
+    sig = base64.b64encode(b"sig-only").decode()
+    wire = Wire(
+        response([{"thoughtSignature": sig}, {"text": "Answer [S1]"}])
+    )
+    reply = complete(wire)
+    assert reply.text == "Answer [S1]"
     wire.assert_closed()
 
 
@@ -330,18 +378,18 @@ def test_invalid_rag_json_is_left_to_existing_answer_validator():
 
 
 @pytest.mark.parametrize(
-    "error,expected",
+    "error,expected,attempts",
     [
-        (httpx.ConnectError("secret"), LlmTransportError),
-        (httpx.ReadTimeout("secret"), TimeoutError),
+        (httpx.ConnectError("secret"), LlmTransportError, 1),
+        (httpx.ReadTimeout("secret"), TimeoutError, 3),
     ],
 )
-def test_transport_errors_are_safe_and_clients_closed(error, expected):
-    wire = Wire(error)
+def test_transport_errors_are_safe_and_clients_closed(error, expected, attempts):
+    wire = Wire(*(error for _ in range(attempts)))
     with pytest.raises(expected) as exc:
         complete(wire)
     assert "secret" not in str(exc.value)
-    assert len(wire.requests) == 1
+    assert len(wire.requests) == attempts
     wire.assert_closed()
 
 
