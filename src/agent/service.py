@@ -47,6 +47,7 @@ from src.agent.github_tools import (
     GITHUB_OVERVIEW_TOOL_NAME,
     GITHUB_READ_FILE_TOOL_NAME,
     GitHubEvidence,
+    build_repo_overview_url,
     filter_activity_items,
     format_activity_result,
     format_file_slice,
@@ -57,6 +58,7 @@ from src.agent.github_tools import (
     github_read_file_tool_schema,
     redact_secrets,
     resolve_allowed_repo,
+    sanitize_github_url,
     validate_activity_args,
     validate_overview_args,
     validate_read_file_args,
@@ -333,6 +335,11 @@ def build_default_tool_registry(
                 repository=normalized_overview.repository,
                 kind="repo",
                 path=normalized_overview.path or None,
+                url=build_repo_overview_url(
+                    normalized_overview.repository,
+                    normalized_overview.branch,
+                    normalized_overview.path,
+                ),
                 title=(
                     f"{normalized_overview.repository} ({normalized_overview.branch})"
                 ),
@@ -370,7 +377,7 @@ def build_default_tool_registry(
                 repository=normalized_file_slice.repository,
                 kind="file",
                 path=normalized_file_slice.path,
-                url=normalized_file_slice.url,
+                url=sanitize_github_url(normalized_file_slice.url),
                 title=normalized_file_slice.path,
             )
             return ToolExecutionResult(
@@ -407,7 +414,7 @@ def build_default_tool_registry(
                     repository=item.repository,
                     kind=item.kind,
                     identifier=item.identifier,
-                    url=item.url,
+                    url=sanitize_github_url(item.url),
                     title=item.title,
                 )
                 for item in filtered
@@ -1065,6 +1072,7 @@ def chat_with_agent(
             effective_limits = Limits(
                 max_model_calls=10,
                 max_tool_calls=8,
+                max_corrections=2,
                 max_seconds=60.0,
                 max_chunks=top_k,
                 max_context_chars=24_000,
@@ -1073,12 +1081,13 @@ def chat_with_agent(
             effective_limits = Limits(
                 max_model_calls=8,
                 max_tool_calls=6,
+                max_corrections=2,
                 max_seconds=60.0,
                 max_chunks=top_k,
                 max_context_chars=24_000,
             )
         else:
-            effective_limits = Limits(max_chunks=top_k)
+            effective_limits = Limits(max_chunks=top_k, max_corrections=2)
 
         active_registry = tool_registry
         if active_registry is None and (
@@ -1108,16 +1117,16 @@ def chat_with_agent(
             os.environ.get("GEMINI_CHAT_MODEL", DEFAULT_GEMINI_CHAT_MODEL).strip()
             or DEFAULT_GEMINI_CHAT_MODEL
         )
-        thinking_level = "low" if has_extended_profile else "medium"
+        thinking_level = "medium"
         if active_model is None:
             try:
                 active_provider_name, active_model_name, _ = resolve_llm_target(
                     llm_config
                 )
                 budget_seconds = (
-                    50.0
-                    if has_proposal_tools
-                    else (45.0 if has_extended_profile else 30.0)
+                    55.0
+                    if (has_proposal_tools or has_extended_profile)
+                    else 30.0
                 )
                 owned_llm_session = create_llm_session(
                     clock=clock,
@@ -1175,6 +1184,11 @@ def chat_with_agent(
             and owned_llm_session.active_target is not None
         ):
             active_provider_name, active_model_name = owned_llm_session.active_target
+        result = replace(
+            result,
+            provider=active_provider_name,
+            model=active_model_name if active_provider_name else None,
+        )
         e2e_ms = (time.perf_counter() - turn_started) * 1000
         if on_event is not None:
             if result.status in _STREAM_ERROR_STATUSES:

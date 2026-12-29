@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote, urlsplit
 
 from src.agent.github_provider import (
     GitHubActivityItem,
@@ -38,6 +39,53 @@ _FORBIDDEN_EXACT_NAMES = frozenset({"id_rsa", "id_ed25519"})
 _FORBIDDEN_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WHITESPACE_RE = re.compile(r"\s")
+
+
+def sanitize_github_url(url: str | None) -> str | None:
+    """Return url only if it is a safe https://github.com/ link."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if (
+        not cleaned
+        or _CONTROL_CHARS_RE.search(cleaned)
+        or _WHITESPACE_RE.search(cleaned)
+    ):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "github.com"
+        or parsed.port is not None
+        or parsed.username is not None
+        or parsed.password is not None
+        or not parsed.path.startswith("/")
+    ):
+        return None
+    return cleaned
+
+
+def build_repo_overview_url(
+    repository: str, branch: str | None = None, path: str | None = None
+) -> str | None:
+    """Build a safe GitHub repository or tree URL from validated components."""
+    repo_clean = repository.strip().strip("/")
+    if not repo_clean:
+        return None
+    base = f"https://github.com/{repo_clean}"
+    clean_path = (path or "").strip().strip("/")
+    clean_branch = (branch or "").strip()
+    if clean_path and clean_branch:
+        quoted_branch = quote(clean_branch, safe="")
+        quoted_path = quote(clean_path, safe="/")
+        candidate = f"{base}/tree/{quoted_branch}/{quoted_path}"
+    else:
+        candidate = base
+    return sanitize_github_url(candidate)
 
 _SECRET_PATTERNS = (
     re.compile(
@@ -339,12 +387,17 @@ def format_repo_overview(
     ]
     truncated = overview.truncated or len(safe_entries) > MAX_GITHUB_OVERVIEW_ENTRIES
     visible_entries = safe_entries[:MAX_GITHUB_OVERVIEW_ENTRIES]
-    lines = [
-        _UNTRUSTED_HEADER,
+    safe_url = build_repo_overview_url(
+        overview.repository, overview.branch, overview.path
+    )
+    header = (
         f"{label_prefix}Repository overview: {overview.repository} "
         f"(branch: {overview.branch}, path: {overview.path or '/'}, "
-        f"truncated: {str(truncated).lower()})",
-    ]
+        f"truncated: {str(truncated).lower()})"
+    )
+    if safe_url:
+        header = f"{header}\nURL: {safe_url}"
+    lines = [_UNTRUSTED_HEADER, header]
     if not visible_entries:
         lines.append("- (no visible entries)")
     else:
@@ -375,12 +428,18 @@ def format_file_slice(
         line_span = (
             f", lines: {file_slice.start_line or 1}-{file_slice.end_line or 'end'}"
         )
+    safe_url = sanitize_github_url(file_slice.url)
+    header = (
+        f"{label_prefix}File: {file_slice.repository}:{file_slice.path} "
+        f"(branch: {file_slice.branch}{line_span}, "
+        f"truncated: {str(truncated).lower()})"
+    )
+    if safe_url:
+        header = f"{header}\nURL: {safe_url}"
     return "\n".join(
         [
             _UNTRUSTED_HEADER,
-            f"{label_prefix}File: {file_slice.repository}:{file_slice.path} "
-            f"(branch: {file_slice.branch}{line_span}, "
-            f"truncated: {str(truncated).lower()})",
+            header,
             "---",
             redacted,
         ]
@@ -413,7 +472,10 @@ def format_activity_result(
             details.append(f"state: {item.state}")
         if item.timestamp:
             details.append(f"at: {item.timestamp}")
+        safe_url = sanitize_github_url(item.url)
+        url_suffix = f" — URL: {safe_url}" if safe_url else ""
         lines.append(
-            f"- {label} {item.repository} ({', '.join(details)}): {safe_title}"
+            f"- {label} {item.repository} ({', '.join(details)}): "
+            f"{safe_title}{url_suffix}"
         )
     return "\n".join(lines)

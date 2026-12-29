@@ -99,12 +99,12 @@ def _raise_agent_http_error(exc: Exception) -> None:
         ) from exc
     if isinstance(exc, UnsupportedByokProviderError):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
     logger.exception("Agent chat execution failed")
@@ -233,6 +233,8 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
             if result.usage is not None
             else None
         ),
+        provider=result.provider,
+        model=result.model,
     )
 
 
@@ -321,7 +323,9 @@ async def agent_board_chat_stream(
                 )
         finally:
             if not started:
-                _safe_resolve_ready(None)
+                _safe_resolve_ready(
+                    RuntimeError("Agent stream exited before starting")
+                )
             _safe_put(None)
 
     worker_thread = threading.Thread(target=_worker, daemon=True)

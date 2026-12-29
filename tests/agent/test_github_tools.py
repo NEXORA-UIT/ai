@@ -236,3 +236,115 @@ def test_format_repo_overview_caps_entries_at_limit() -> None:
     assert f"src/file_{MAX_GITHUB_OVERVIEW_ENTRIES - 1}.py" in text
     assert f"src/file_{MAX_GITHUB_OVERVIEW_ENTRIES}.py" not in text
     assert f"truncated to {MAX_GITHUB_OVERVIEW_ENTRIES} entries" in text
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        (
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py",
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py",
+        ),
+        ("javascript:alert(1)", None),
+        ("https://evil.com/NEXORA-UIT/ai", None),
+        ("https://user:pass@github.com/NEXORA-UIT/ai", None),
+        ("http://github.com/NEXORA-UIT/ai", None),
+        ("https://github.com/NEXORA-UIT/ai with-space", None),
+        (None, None),
+    ],
+)
+def test_sanitize_github_url_enforces_safe_github_https(raw_url, expected) -> None:
+    from src.agent.github_tools import sanitize_github_url
+
+    assert sanitize_github_url(raw_url) == expected
+
+
+def test_github_formatters_include_only_safe_urls() -> None:
+    overview = GitHubRepoOverview(
+        board_id=BOARD_ID,
+        repository="NEXORA-UIT/ai",
+        branch="staging",
+        path="src/agent",
+        truncated=False,
+        entries=(GitHubTreeEntry("src/agent/runner.py", "file"),),
+    )
+    overview_text = format_repo_overview(overview, labels=["[G1]"])
+    assert (
+        "URL: https://github.com/NEXORA-UIT/ai/tree/staging/src/agent" in overview_text
+    )
+
+    file_ok = GitHubFileSlice(
+        board_id=BOARD_ID,
+        repository="NEXORA-UIT/ai",
+        branch="staging",
+        path="src/a.py",
+        content="print('ok')",
+        url="https://github.com/NEXORA-UIT/ai/blob/staging/src/a.py",
+    )
+    assert (
+        "URL: https://github.com/NEXORA-UIT/ai/blob/staging/src/a.py"
+        in format_file_slice(file_ok, labels=["[G1]"])
+    )
+
+    file_bad = GitHubFileSlice(
+        board_id=BOARD_ID,
+        repository="NEXORA-UIT/ai",
+        branch="staging",
+        path="src/a.py",
+        content="print('ok')",
+        url="https://evil.example/a.py",
+    )
+    assert "URL:" not in format_file_slice(file_bad, labels=["[G1]"])
+
+    activity = GitHubActivityResult(
+        board_id=BOARD_ID,
+        repository=None,
+        items=(
+            GitHubActivityItem(
+                "NEXORA-UIT/ai",
+                "commit",
+                "abc1234",
+                "Fix bug",
+                url="https://github.com/NEXORA-UIT/ai/commit/abc1234",
+            ),
+            GitHubActivityItem(
+                "NEXORA-UIT/ai",
+                "pull_request",
+                "#12",
+                "Evil link",
+                url="javascript:alert(1)",
+            ),
+        ),
+    )
+    activity_text = format_activity_result(
+        activity, allowlist=("NEXORA-UIT/ai",), labels=["[G1]", "[G2]"]
+    )
+    assert "URL: https://github.com/NEXORA-UIT/ai/commit/abc1234" in activity_text
+    assert "javascript:alert" not in activity_text
+
+
+def test_add_github_omits_labels_cut_off_by_context_truncation() -> None:
+    from src.agent.github_tools import GitHubEvidence
+    from src.agent.runner import Limits, _RequestEvidence
+
+    items = tuple(
+        GitHubEvidence(
+            repository="NEXORA-UIT/ai",
+            kind="commit",
+            identifier=f"sha{i}",
+            url=f"https://github.com/NEXORA-UIT/ai/commit/sha{i}",
+            title=f"Commit {i} " + ("Z" * 80),
+        )
+        for i in range(4)
+    )
+    evidence = _RequestEvidence(Limits(max_context_chars=180), BOARD_ID)
+    rendered = evidence.add_github(
+        items,
+        formatter=lambda labels: "\n".join(
+            f"- {lbl} {item.title}" for lbl, item in zip(labels, items, strict=True)
+        ),
+    )
+    assert "[G1]" in rendered
+    assert "[G4]" not in rendered
+    assert "G1" in evidence.github
+    assert "G4" not in evidence.github
