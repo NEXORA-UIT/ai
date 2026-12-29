@@ -6,7 +6,8 @@ from typing import Literal, Protocol
 
 from src.agent.runner import Message, ModelReply
 
-ProviderName = Literal["gemini"]
+ProviderName = Literal["gemini", "openai", "deepseek"]
+SUPPORTED_PROVIDER_NAMES = frozenset({"gemini", "openai", "deepseek"})
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class ProviderFactory:
     create: Callable[[], AsyncLlmProvider] = field(repr=False)
 
     def __post_init__(self) -> None:
-        if self.name != "gemini" or not callable(self.create):
+        if self.name not in SUPPORTED_PROVIDER_NAMES or not callable(self.create):
             raise ValueError("Invalid LLM provider factory")
 
 
