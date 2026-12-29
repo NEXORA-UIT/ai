@@ -402,6 +402,122 @@ def test_usage_completeness_marks_partial_or_estimated_turns(
     assert rest_none.json()["usage"] is None
 
 
+def test_usage_recorded_before_post_call_deadline_cancel_and_malformed_exits() -> None:
+    import threading
+
+    ctx = RequestContext("req-usage-post-call", BOARD_ID)
+    tool_call = ModelReply(
+        tool_calls=(ToolCall("c1", TOOL_NAME, json.dumps({"query": "deadline"})),),
+        usage=UsageMetrics(100, 20, 120, 0),
+    )
+    final_ok = ModelReply(
+        text="Release is Dec 1 [S1].",
+        usage=UsageMetrics(250, 30, 280, 0),
+    )
+    final_missing = ModelReply(
+        text="Release is Dec 1 [S1].",
+        usage=None,
+    )
+
+    class _TripAfterSecondModel:
+        def __init__(self, replies: list[ModelReply], flag: dict[str, bool]) -> None:
+            self._replies = iter(replies)
+            self._count = 0
+            self._flag = flag
+
+        def complete(self, messages, *, tools=None, tool=None):
+            self._count += 1
+            reply = next(self._replies)
+            if self._count == 2:
+                self._flag["expired"] = True
+            return reply
+
+    # 1. Deadline exceeded right as turn 2 returns with valid usage -> 400 exact
+    exact_expired = {"expired": False}
+    res_deadline_exact = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_TripAfterSecondModel([tool_call, final_ok], exact_expired),
+        retriever=_FakeRetriever((CHUNK,)),
+        clock=lambda: 999.0 if exact_expired["expired"] else 0.0,
+    )
+    assert res_deadline_exact.status == "budget_exhausted"
+    assert res_deadline_exact.reason_code == "deadline_exceeded"
+    assert res_deadline_exact.answer is None
+    assert res_deadline_exact.usage == UsageMetrics(
+        350, 50, 400, 0, is_estimated=False
+    )
+
+    # 2. Deadline exceeded right as turn 2 returns with missing usage -> 120 estimated
+    expired_flag = {"expired": False}
+    res_deadline_missing = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_TripAfterSecondModel([tool_call, final_missing], expired_flag),
+        retriever=_FakeRetriever((CHUNK,)),
+        clock=lambda: 999.0 if expired_flag["expired"] else 0.0,
+    )
+    assert res_deadline_missing.status == "budget_exhausted"
+    assert res_deadline_missing.reason_code == "deadline_exceeded"
+    assert res_deadline_missing.usage == UsageMetrics(
+        100, 20, 120, 0, is_estimated=True
+    )
+
+    # 3. Cancelled right as turn 2 returns with valid usage -> 400 exact, no answer
+    cancel_event = threading.Event()
+
+    class _CancelAfterSecondModel:
+        def __init__(self, replies: list[ModelReply]) -> None:
+            self._replies = iter(replies)
+            self._count = 0
+
+        def complete(self, messages, *, tools=None, tool=None):
+            self._count += 1
+            reply = next(self._replies)
+            if self._count == 2:
+                cancel_event.set()
+            return reply
+
+    res_cancelled = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_CancelAfterSecondModel([tool_call, final_ok]),
+        retriever=_FakeRetriever((CHUNK,)),
+        cancel_event=cancel_event,
+    )
+    assert res_cancelled.status == "cancelled"
+    assert res_cancelled.answer is None
+    assert res_cancelled.usage == UsageMetrics(350, 50, 400, 0, is_estimated=False)
+
+    # 4. Malformed (non-ModelReply) turn 2 -> marks missing usage -> 120 estimated
+    res_malformed = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, {"bad": "reply"}),  # type: ignore[arg-type]
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_malformed.status == "protocol_error"
+    assert res_malformed.reason_code == "invalid_model_reply"
+    assert res_malformed.usage == UsageMetrics(100, 20, 120, 0, is_estimated=True)
+
+    # 5. ModelReply with malformed field (text=123) but valid UsageMetrics -> 400 exact
+    malformed_reply = ModelReply(
+        text=123,  # type: ignore[arg-type]
+        usage=UsageMetrics(250, 30, 280, 0),
+    )
+    res_malformed_with_usage = run(
+        "What is the release deadline?",
+        context=ctx,
+        model=_ScriptedModel(tool_call, malformed_reply),
+        retriever=_FakeRetriever((CHUNK,)),
+    )
+    assert res_malformed_with_usage.status == "protocol_error"
+    assert res_malformed_with_usage.reason_code == "invalid_model_reply"
+    assert res_malformed_with_usage.usage == UsageMetrics(
+        350, 50, 400, 0, is_estimated=False
+    )
+
+
 def test_casual_greeting_avoids_english_false_positives_and_normalizes_nfd() -> None:
     import unicodedata
 

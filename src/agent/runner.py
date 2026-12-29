@@ -642,6 +642,18 @@ def run(
             ):
                 return stop("cancelled")
             return stop("model_error")
+        reply_usage = reply.usage if isinstance(reply, ModelReply) else None
+        if isinstance(reply_usage, UsageMetrics):
+            has_real_usage = True
+            if reply_usage.is_estimated:
+                has_estimated_usage = True
+            total_prompt_tokens += max(0, reply_usage.prompt_tokens)
+            total_completion_tokens += max(0, reply_usage.completion_tokens)
+            total_tokens_sum += max(0, reply_usage.total_tokens)
+            total_thoughts_tokens += max(0, reply_usage.thoughts_tokens)
+        else:
+            has_missing_usage = True
+
         if cancel_event is not None and cancel_event.is_set():
             return stop("cancelled")
         if clock() >= deadline:
@@ -653,17 +665,6 @@ def run(
             or not isinstance(reply.provider_items, tuple)
         ):
             return stop("protocol_error", "invalid_model_reply")
-
-        if isinstance(reply.usage, UsageMetrics):
-            has_real_usage = True
-            if reply.usage.is_estimated:
-                has_estimated_usage = True
-            total_prompt_tokens += max(0, reply.usage.prompt_tokens)
-            total_completion_tokens += max(0, reply.usage.completion_tokens)
-            total_tokens_sum += max(0, reply.usage.total_tokens)
-            total_thoughts_tokens += max(0, reply.usage.thoughts_tokens)
-        else:
-            has_missing_usage = True
 
         if not reply.tool_calls:
             if not tools_executed:
