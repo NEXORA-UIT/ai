@@ -12,20 +12,39 @@ from src.ingestion.exceptions import FileTooLargeError
 from src.ingestion.extraction.file_validator import ValidatedFile, validate_file
 
 _MAX_FILENAME_LENGTH = 255
+_MAX_WINDOWS_PATH_LENGTH = 239
 _COPY_CHUNK_BYTES = 1024 * 1024
 _DEFAULT_FILENAME = "upload.txt"
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
+_WINDOWS_FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*]')
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 
-def _safe_filename(filename: str | None) -> str:
+def _safe_filename(
+    filename: str | None, *, max_length: int = _MAX_FILENAME_LENGTH
+) -> str:
     normalized = (filename or _DEFAULT_FILENAME).replace("\\", "/")
     basename = _CONTROL_CHARACTERS.sub("", PurePosixPath(normalized).name)
-    basename = basename.strip().strip(".") or _DEFAULT_FILENAME
+    basename = _WINDOWS_FORBIDDEN_CHARS.sub("", basename)
+    basename = basename.strip(" .") or _DEFAULT_FILENAME
     suffix = Path(basename).suffix
-    if len(basename) > _MAX_FILENAME_LENGTH:
-        stem = basename[: -len(suffix)] if suffix else basename
-        basename = f"{stem[: _MAX_FILENAME_LENGTH - len(suffix)]}{suffix}"
-    return basename
+    stem = basename[: -len(suffix)] if suffix else basename
+    stem = stem.rstrip(" .") or Path(_DEFAULT_FILENAME).stem
+    if stem.upper() in _WINDOWS_RESERVED_STEMS:
+        stem = f"_{stem}"
+    max_stem = max(1, max_length - len(suffix))
+    if len(stem) + len(suffix) > max_length:
+        stem = stem[:max_stem].rstrip(" .") or "f"
+    return f"{stem}{suffix}"
 
 
 def stage_upload(
@@ -37,12 +56,16 @@ def stage_upload(
     max_size_bytes: int,
     attempt_id: UUID | str | None = None,
 ) -> ValidatedFile:
-    basename = _safe_filename(filename)
     destination = (
         root / f"{document_id}-{attempt_id}"
         if attempt_id is not None
         else root / str(document_id)
     )
+    available_chars = _MAX_WINDOWS_PATH_LENGTH - len(str(destination)) - 1
+    effective_max = max(
+        8, min(_MAX_FILENAME_LENGTH, available_chars)
+    )
+    basename = _safe_filename(filename, max_length=effective_max)
     path = destination / basename
     root.mkdir(parents=True, exist_ok=True)
 

@@ -39,6 +39,7 @@ def test_upload_persists_file_and_returns_public_ingestion_summary(
 
     def ingest_file_to_storage(**kwargs):
         observed.update(kwargs)
+        observed["bytes"] = kwargs["file_path"].path.read_bytes()
         return str(kwargs["document_id"]), SimpleNamespace(
             total_chunks=3, total_tokens=128
         )
@@ -62,7 +63,8 @@ def test_upload_persists_file_and_returns_public_ingestion_summary(
     assert stored_path == (
         tmp_path / "uploads" / str(observed["document_id"]) / "board-policy.txt"
     )
-    assert stored_path.read_bytes() == b"BOARD_SCOPED_CONTENT"
+    assert observed["bytes"] == b"BOARD_SCOPED_CONTENT"
+    assert not stored_path.exists()
     assert observed["board_id"] == _BOARD_ID
     assert observed["uploaded_by"] == _UPLOADER_ID
     assert observed["document_id"] == UUID(str(observed["document_id"]))

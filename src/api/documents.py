@@ -43,6 +43,7 @@ from src.ingestion.exceptions import (
     FileValidationError,
     IngestionError,
     PageLimitExceededError,
+    ScannedPdfNoTextError,
     TextLimitExceededError,
     TikaError,
     UnsupportedFileFormatError,
@@ -114,6 +115,12 @@ def _raise_ingestion_http_error(exc: Exception) -> NoReturn:
         code, detail = (
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Uploaded document exceeds the maximum extracted text length",
+        )
+    elif isinstance(exc, ScannedPdfNoTextError):
+        code, detail = (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "SCANNED_PDF_NO_TEXT: PDF contains no extractable text layer "
+            "(scanned PDFs are not supported without OCR)",
         )
     elif isinstance(exc, FileValidationError):
         code, detail = (
@@ -284,8 +291,7 @@ def _upload_document(
     except Exception as exc:
         _raise_ingestion_http_error(exc)
     finally:
-        if normalized_storage_key is not None:
-            _cleanup_staged_dir(staged.path, upload_root)
+        _cleanup_staged_dir(staged.path, upload_root)
 
     return DocumentUploadResponse(
         document_id=target_doc_id,

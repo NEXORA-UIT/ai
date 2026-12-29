@@ -1,0 +1,170 @@
+"""Tests for pure-Python PDF/DOCX extraction fallback and SCANNED_PDF_NO_TEXT."""
+
+from __future__ import annotations
+
+import io
+from unittest.mock import patch
+
+import docx
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+
+import src.api.documents as documents_api
+from src.ingestion.exceptions import (
+    FileValidationError,
+    TikaConnectionError,
+    TikaExtractionError,
+)
+from src.ingestion.extraction.file_validator import ValidatedFile
+from src.ingestion.pipeline import extract_and_clean
+from src.main import create_app
+
+
+def _make_blank_pdf_bytes() -> bytes:
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _make_text_pdf_bytes(text: str) -> bytes:
+    # Minimal single-page PDF with real text stream extractable by pypdf.
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 50 150 Td ({escaped}) Tj ET".encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
+        b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        f"5 0 obj << /Length {len(stream)} >> stream\n".encode("ascii")
+        + stream
+        + b"\nendstream endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer << /Size {len(offsets)} /Root 1 0 R >>\n"
+        f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(out)
+
+
+def _make_docx_bytes(paragraph_text: str, table_cell_text: str) -> bytes:
+    document = docx.Document()
+    document.add_paragraph(paragraph_text)
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = table_cell_text
+    buf = io.BytesIO()
+    document.save(buf)
+    return buf.getvalue()
+
+
+def test_pdf_falls_back_to_pypdf_on_tika_connection_error(tmp_path) -> None:
+    pdf_path = tmp_path / "spec.pdf"
+    pdf_bytes = _make_text_pdf_bytes("Nexora Sprint Goal")
+    pdf_path.write_bytes(pdf_bytes)
+    vf = ValidatedFile(pdf_path, "application/pdf", len(pdf_bytes))
+
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_validated_file",
+        side_effect=TikaConnectionError("offline"),
+    ):
+        extraction, cleaned = extract_and_clean(vf)
+
+    assert extraction.metadata["extraction_method"] == "pypdf_fallback"
+    assert extraction.page_count == 1
+    assert extraction.has_form_feeds is True
+    assert "Nexora Sprint Goal" in cleaned.cleaned_text
+
+
+def test_docx_falls_back_to_python_docx_reading_paragraphs_and_tables(tmp_path) -> None:
+    docx_path = tmp_path / "plan.docx"
+    docx_bytes = _make_docx_bytes("Paragraph Heading VN", "Table Cell Spec")
+    docx_path.write_bytes(docx_bytes)
+    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    vf = ValidatedFile(docx_path, mime, len(docx_bytes))
+
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_validated_file",
+        side_effect=TikaConnectionError("offline"),
+    ):
+        extraction, cleaned = extract_and_clean(vf)
+
+    assert extraction.metadata["extraction_method"] == "python_docx_fallback"
+    assert "Paragraph Heading VN" in cleaned.cleaned_text
+    assert "Table Cell Spec" in cleaned.cleaned_text
+
+
+def test_tika_extraction_error_does_not_fall_back(tmp_path) -> None:
+    pdf_path = tmp_path / "corrupt.pdf"
+    pdf_bytes = _make_text_pdf_bytes("Hello")
+    pdf_path.write_bytes(pdf_bytes)
+    vf = ValidatedFile(pdf_path, "application/pdf", len(pdf_bytes))
+
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_validated_file",
+        side_effect=TikaExtractionError("422 bad file"),
+    ):
+        with pytest.raises(TikaExtractionError):
+            extract_and_clean(vf)
+
+
+def test_corrupt_binary_bytes_in_fallback_raise_file_validation_error() -> None:
+    from src.ingestion.extraction.python_fallback import extract_with_python_fallback
+
+    mime_docx = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    with pytest.raises(FileValidationError):
+        extract_with_python_fallback(b"not a zip", "bad.docx", mime_docx)
+    with pytest.raises(FileValidationError):
+        extract_with_python_fallback(b"%PDF-corrupt", "bad.pdf", "application/pdf")
+
+
+def test_scanned_blank_pdf_raises_scanned_pdf_no_text_and_returns_422(
+    monkeypatch, tmp_path
+) -> None:
+    from src.ingestion.exceptions import ScannedPdfNoTextError
+
+    pdf_path = tmp_path / "scan.pdf"
+    pdf_bytes = _make_blank_pdf_bytes()
+    pdf_path.write_bytes(pdf_bytes)
+    vf = ValidatedFile(pdf_path, "application/pdf", len(pdf_bytes))
+
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_validated_file",
+        side_effect=TikaConnectionError("offline"),
+    ):
+        with pytest.raises(ScannedPdfNoTextError):
+            extract_and_clean(vf)
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", "k")
+    monkeypatch.setenv("AI_UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
+    monkeypatch.setattr(
+        documents_api,
+        "ingest_file_to_storage",
+        lambda **_kw: (_ for _ in ()).throw(ScannedPdfNoTextError("no text")),
+    )
+    with TestClient(create_app()) as client:
+        res = client.post(
+            "/v1/documents",
+            headers={"Authorization": "Bearer k"},
+            data={
+                "board_id": "11111111-1111-4111-8111-111111111111",
+                "uploaded_by": "22222222-2222-4222-8222-222222222222",
+            },
+            files={"file": ("scan.pdf", pdf_bytes, "application/pdf")},
+        )
+    assert res.status_code == 422
+    assert "SCANNED_PDF_NO_TEXT" in res.json()["detail"]

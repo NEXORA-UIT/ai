@@ -146,7 +146,8 @@ class TikaClient:
         url = f"{self.endpoint}/rmeta/text"
 
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            http_timeout = httpx.Timeout(self.timeout, connect=min(3.0, self.timeout))
+            with httpx.Client(timeout=http_timeout) as client:
                 res = client.put(url, content=content, headers=headers)
 
                 # Fallback to /tika and /meta if /rmeta/text returns 404

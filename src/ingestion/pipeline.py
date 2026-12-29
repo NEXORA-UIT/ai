@@ -25,11 +25,18 @@ from src.ingestion.config import (
     DEFAULT_MAX_EXTRACTED_CHARS,
 )
 from src.ingestion.exceptions import (
+    EmptyDocumentError,
     FileTooLargeError,
     PageLimitExceededError,
+    ScannedPdfNoTextError,
     TextLimitExceededError,
+    TikaConnectionError,
 )
 from src.ingestion.extraction.file_validator import ValidatedFile, validate_file
+from src.ingestion.extraction.python_fallback import (
+    DOCX_MIME_TYPE,
+    extract_with_python_fallback,
+)
 from src.ingestion.extraction.tika_client import (
     DEFAULT_MAX_FILE_SIZE_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -110,11 +117,28 @@ def extract_and_clean(
         timeout=timeout,
         max_file_size_bytes=max_file_size_bytes,
     )
-    extraction = (
-        client.extract_validated_file(file_path)
-        if isinstance(file_path, ValidatedFile)
-        else client.extract_file(file_path)
-    )
+    try:
+        extraction = (
+            client.extract_validated_file(file_path)
+            if isinstance(file_path, ValidatedFile)
+            else client.extract_file(file_path)
+        )
+    except TikaConnectionError:
+        if isinstance(file_path, ValidatedFile):
+            resolved_path, mime_type = file_path.path, file_path.mime_type
+        else:
+            resolved_path, mime_type, _ = validate_file(
+                file_path, max_size_bytes=max_file_size_bytes
+            )
+        if mime_type not in {"application/pdf", DOCX_MIME_TYPE}:
+            raise
+        logger.warning(
+            "tika_unreachable_using_python_fallback mime_type=%s", mime_type
+        )
+        content = resolved_path.read_bytes()
+        extraction = extract_with_python_fallback(
+            content, resolved_path.name, mime_type
+        )
     if (
         max_pages is not None
         and extraction.page_count is not None
@@ -124,7 +148,25 @@ def extract_and_clean(
             f"Document '{extraction.file_name}' has {extraction.page_count} pages, "
             f"exceeding the {max_pages}-page limit"
         )
-    cleaned = clean_document(extraction)
+    try:
+        cleaned = clean_document(extraction)
+    except EmptyDocumentError as exc:
+        if (
+            extraction.mime_type == "application/pdf"
+            and (extraction.page_count or 0) > 0
+        ):
+            raise ScannedPdfNoTextError(
+                "PDF appears to be scanned or contains no extractable text layer"
+            ) from exc
+        raise
+    if (
+        extraction.mime_type == "application/pdf"
+        and (extraction.page_count or 0) > 0
+        and not cleaned.cleaned_text.strip()
+    ):
+        raise ScannedPdfNoTextError(
+            "PDF appears to be scanned or contains no extractable text layer"
+        )
     char_count = len(cleaned.cleaned_text)
     if max_extracted_chars is not None and char_count > max_extracted_chars:
         raise TextLimitExceededError(

@@ -9,6 +9,10 @@ class FileValidationError(IngestionError):
     """Raised when an input file fails validation checks."""
 
 
+class ScannedPdfNoTextError(FileValidationError):
+    """Raised when a PDF has pages but no extractable text layer."""
+
+
 class FileEmptyError(FileValidationError):
     """Raised when an input file is 0 bytes."""
 

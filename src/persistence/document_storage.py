@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import psycopg
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 _URL_PASSWORD_RE = re.compile(
     r"(?P<prefix>(?:postgres(?:ql)?|https?|ftp)://[^:]+:)(?P<pass>[^@]+)(?P<suffix>@)"
 )
+STALE_PROCESSING_TTL_MINUTES = 10
 _DATABASE_URL_RE = re.compile(r"(?:postgres(?:ql)?|postgresql\+psycopg)://[^\s'\"]+")
 _SQL_STATEMENT_RE = re.compile(
     r"(?i)\b(SELECT|INSERT INTO|UPDATE|DELETE FROM|"
@@ -274,7 +275,7 @@ class DocumentStorage:
                         cur.execute(
                             """
                             SELECT id, board_id, uploaded_by, status, processing_token,
-                                   processing_generation, deleted_at
+                                   processing_generation, deleted_at, updated_at
                             FROM documents
                             WHERE id = %(id)s
                             FOR UPDATE;
@@ -293,6 +294,20 @@ class DocumentStorage:
                             str(row[5]) if len(row) > 5 and row[5] else None
                         )
                         deleted_at = row[6] if len(row) > 6 else None
+                        existing_updated_at = row[7] if len(row) > 7 else None
+                        if isinstance(existing_updated_at, datetime):
+                            updated_utc = (
+                                existing_updated_at.replace(tzinfo=UTC)
+                                if existing_updated_at.tzinfo is None
+                                else existing_updated_at.astimezone(UTC)
+                            )
+                            is_stale_processing = (
+                                updated_utc
+                                <= datetime.now(UTC)
+                                - timedelta(minutes=STALE_PROCESSING_TTL_MINUTES)
+                            )
+                        else:
+                            is_stale_processing = False
 
                         if deleted_at is not None:
                             raise DocumentDeletedError(
@@ -305,14 +320,20 @@ class DocumentStorage:
                                 f"{existing_board}, cannot claim for board {board_str}."
                             )
 
-                        if (
+                        gen_mismatch = (
                             existing_generation is not None
                             and generation_str != existing_generation
-                        ):
-                            raise ProcessingOwnershipLostError(
-                                f"Processing generation mismatch for document "
-                                f"{target_id_str}."
+                        )
+                        if gen_mismatch:
+                            allow_stale_reclaim = reclaim and (
+                                existing_status != DocumentStatus.PROCESSING
+                                or is_stale_processing
                             )
+                            if not allow_stale_reclaim:
+                                raise ProcessingOwnershipLostError(
+                                    f"Processing generation mismatch for document "
+                                    f"{target_id_str}."
+                                )
 
                         if existing_status == DocumentStatus.PROCESSING and not reclaim:
                             raise DocumentProcessingConflictError(
