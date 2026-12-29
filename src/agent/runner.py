@@ -168,6 +168,11 @@ _BOARD_KEYWORDS_RE = re.compile(
 )
 
 
+def _has_entry_label(content: str, label: str) -> bool:
+    """Return True only when label anchors an entry line, not untrusted text."""
+    return bool(re.search(rf"(?m)^(?:- )?\[{re.escape(label)}\]\s", content))
+
+
 def _is_casual_greeting(question: str) -> bool:
     normalized = unicodedata.normalize("NFC", question)
     return bool(_CASUAL_GREETING_RE.search(normalized)) and not bool(
@@ -444,7 +449,7 @@ class _RequestEvidence:
             else:
                 content = content[: remaining - len(suffix)] + suffix
         for label, card in pending_cards:
-            if f"[{label}]" in content:
+            if _has_entry_label(content, label):
                 self._card_labels[card.id] = label
                 self._card_sources[card.id] = card
                 self.cards[label] = CardReference(f"[{label}]", card.id, card.title)
@@ -495,7 +500,7 @@ class _RequestEvidence:
             else:
                 content = content[: remaining - len(suffix)] + suffix
         for key, label, reference in pending_github:
-            if f"[{label}]" in content:
+            if _has_entry_label(content, label):
                 self._github_labels[key] = label
                 self.github[label] = reference
         self._context_chars += len(content)
@@ -603,7 +608,13 @@ def run(
             is_estimated=has_missing_usage or has_estimated_usage,
         )
 
+    streamed_any_delta = False
+
     def stop(status: str, reason: str | None = None) -> RunResult:
+        nonlocal streamed_any_delta
+        if streamed_any_delta:
+            streamed_any_delta = False
+            emit("replace", {"request_id": context.request_id, "text": ""})
         return RunResult(
             context.request_id,
             status,
@@ -667,14 +678,10 @@ def run(
         except TimeoutError as exc:
             has_missing_usage = True
             _log_model_failure(exc)
-            if streamed_any_delta:
-                emit("replace", {"request_id": context.request_id, "text": ""})
             return stop("model_timeout")
         except ModelIncompleteError as exc:
             has_missing_usage = True
             _log_model_failure(exc)
-            if streamed_any_delta:
-                emit("replace", {"request_id": context.request_id, "text": ""})
             return stop("model_incomplete")
         except Exception as exc:
             has_missing_usage = True
@@ -683,8 +690,6 @@ def run(
             ):
                 return stop("cancelled")
             _log_model_failure(exc)
-            if streamed_any_delta:
-                emit("replace", {"request_id": context.request_id, "text": ""})
             return stop("model_error")
         reply_usage = reply.usage if isinstance(reply, ModelReply) else None
         if isinstance(reply_usage, UsageMetrics):
@@ -726,12 +731,11 @@ def run(
                         usage=current_usage(),
                     )
                 if tool_required_retries >= 1 or corrections >= limits.max_corrections:
-                    if streamed_any_delta:
-                        emit("replace", {"request_id": context.request_id, "text": ""})
                     return stop("tool_required")
                 tool_required_retries += 1
                 corrections += 1
                 if streamed_any_delta:
+                    streamed_any_delta = False
                     emit("replace", {"request_id": context.request_id, "text": ""})
                 messages.append(
                     Message(
@@ -770,13 +774,14 @@ def run(
                 citation_invalid = True
 
             if citation_invalid:
-                if streamed_any_delta:
-                    emit("replace", {"request_id": context.request_id, "text": ""})
                 if (
                     limits.max_corrections >= 2
                     and citation_retries < 1
                     and corrections < limits.max_corrections
                 ):
+                    if streamed_any_delta:
+                        streamed_any_delta = False
+                        emit("replace", {"request_id": context.request_id, "text": ""})
                     citation_retries += 1
                     corrections += 1
                     valid_labels = sorted(
@@ -865,6 +870,9 @@ def run(
                 provider_items=reply.provider_items,
             )
         )
+        if streamed_any_delta:
+            streamed_any_delta = False
+            emit("replace", {"request_id": context.request_id, "text": ""})
 
         if tool_registry is not None:
             # Pre-validate batch calls before bounded concurrent execution.

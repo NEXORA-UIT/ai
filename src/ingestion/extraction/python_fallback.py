@@ -4,34 +4,44 @@ from __future__ import annotations
 
 import io
 import zipfile
+import zlib
 
 import docx
+from docx.opc.exceptions import OpcError
+from lxml import etree
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import DependencyError, PyPdfError
 
 from src.documents.models import ExtractionResult
-from src.ingestion.exceptions import FileValidationError
+from src.ingestion.exceptions import FileValidationError, PageLimitExceededError
 
 DOCX_MIME_TYPE = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
+MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_DOCX_ZIP_ENTRIES = 500
 
 
 def extract_with_python_fallback(
     content: bytes,
     file_name: str,
     mime_type: str,
+    max_pages: int | None = None,
 ) -> ExtractionResult:
     """Extract plain text from PDF (pypdf) or DOCX (python-docx) in memory."""
     if mime_type == "application/pdf":
-        return _extract_pdf(content, file_name, mime_type)
+        return _extract_pdf(content, file_name, mime_type, max_pages=max_pages)
     if mime_type == DOCX_MIME_TYPE:
         return _extract_docx(content, file_name, mime_type)
     raise FileValidationError(f"No Python fallback extractor for '{mime_type}'.")
 
 
 def _extract_pdf(
-    content: bytes, file_name: str, mime_type: str
+    content: bytes,
+    file_name: str,
+    mime_type: str,
+    *,
+    max_pages: int | None = None,
 ) -> ExtractionResult:
     try:
         reader = PdfReader(io.BytesIO(content))
@@ -39,10 +49,22 @@ def _extract_pdf(
             raise FileValidationError(
                 f"PDF '{file_name}' is encrypted and cannot be extracted."
             )
+        if max_pages is not None and len(reader.pages) > max_pages:
+            raise PageLimitExceededError(
+                f"Document '{file_name}' has {len(reader.pages)} pages, "
+                f"exceeding the {max_pages}-page limit"
+            )
         pages = [(page.extract_text() or "") for page in reader.pages]
-    except FileValidationError:
+    except (FileValidationError, PageLimitExceededError):
         raise
-    except (PdfReadError, ValueError, KeyError, OSError) as exc:
+    except (
+        PyPdfError,
+        DependencyError,
+        ValueError,
+        KeyError,
+        OSError,
+        zlib.error,
+    ) as exc:
         raise FileValidationError(
             f"Could not read PDF '{file_name}': {type(exc).__name__}"
         ) from exc
@@ -66,6 +88,16 @@ def _extract_docx(
     content: bytes, file_name: str, mime_type: str
 ) -> ExtractionResult:
     try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_DOCX_ZIP_ENTRIES:
+                raise FileValidationError(
+                    f"DOCX '{file_name}' contains too many archive entries."
+                )
+            if sum(info.file_size for info in infos) > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise FileValidationError(
+                    f"DOCX '{file_name}' uncompressed size exceeds limit."
+                )
         document = docx.Document(io.BytesIO(content))
         lines: list[str] = []
         # Walk document body blocks in order so paragraphs and tables stay readable.
@@ -88,7 +120,17 @@ def _extract_docx(
                             cells.append(cell_text)
                     if cells:
                         lines.append(" | ".join(cells))
-    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+    except FileValidationError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        etree.XMLSyntaxError,
+        OpcError,
+        KeyError,
+        ValueError,
+        OSError,
+        zlib.error,
+    ) as exc:
         raise FileValidationError(
             f"Could not read DOCX '{file_name}': {type(exc).__name__}"
         ) from exc

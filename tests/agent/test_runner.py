@@ -686,3 +686,48 @@ def test_add_cards_respects_max_context_chars_and_omits_truncated_cards():
     assert evidence.cards
     for label in evidence.cards:
         assert f"[{label}]" in rendered
+
+
+def test_post_delta_deadline_exceeded_and_tool_preamble_emit_replace():
+    clock = FakeClock()
+
+    class StreamingLateModel:
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            on_delta("partial before timeout")
+            clock.now = 50.0
+            return ModelReply("partial before timeout")
+
+    events = []
+    res = run(
+        "When is release?",
+        CONTEXT,
+        model=StreamingLateModel(),
+        retriever=FakeRetriever((CHUNK,)),
+        clock=clock,
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert_stopped(res, "budget_exhausted", "deadline_exceeded")
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events
+
+    class PreambleThenAnswerModel:
+        def __init__(self):
+            self.turn = 0
+
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            self.turn += 1
+            if self.turn == 1:
+                on_delta("Checking docs... ")
+                return search()
+            on_delta("Release is December 1. [S1]")
+            return ModelReply("Release is December 1. [S1]")
+
+    events2 = []
+    res2 = run(
+        "When is release?",
+        CONTEXT,
+        model=PreambleThenAnswerModel(),
+        retriever=FakeRetriever((CHUNK,)),
+        on_event=lambda name, payload: events2.append((name, payload)),
+    )
+    assert res2.status == "answered"
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events2

@@ -168,6 +168,11 @@ class TikaClient:
                         f"Invalid JSON response from Tika for '{file_name}': {e}"
                     ) from e
 
+        except httpx.ConnectTimeout as e:
+            raise TikaConnectionError(
+                f"Connection to Apache Tika server at {self.endpoint} timed out. "
+                "Please verify that Tika is running."
+            ) from e
         except httpx.ConnectError as e:
             raise TikaConnectionError(
                 f"Cannot connect to Apache Tika server at {self.endpoint}. "

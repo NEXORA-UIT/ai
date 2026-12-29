@@ -137,7 +137,7 @@ def extract_and_clean(
         )
         content = resolved_path.read_bytes()
         extraction = extract_with_python_fallback(
-            content, resolved_path.name, mime_type
+            content, resolved_path.name, mime_type, max_pages=max_pages
         )
     if (
         max_pages is not None

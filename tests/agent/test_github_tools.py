@@ -348,3 +348,36 @@ def test_add_github_omits_labels_cut_off_by_context_truncation() -> None:
     assert "[G4]" not in rendered
     assert "G1" in evidence.github
     assert "G4" not in evidence.github
+
+
+def test_add_github_ignores_spoofed_label_inside_untrusted_title() -> None:
+    from src.agent.github_tools import GitHubEvidence
+    from src.agent.runner import Limits, _RequestEvidence
+
+    items = (
+        GitHubEvidence(
+            repository="NEXORA-UIT/ai",
+            kind="commit",
+            identifier="sha1",
+            url="https://github.com/NEXORA-UIT/ai/commit/sha1",
+            title="Fix [G2] citation bug " + ("A" * 60),
+        ),
+        GitHubEvidence(
+            repository="NEXORA-UIT/ai",
+            kind="commit",
+            identifier="sha2",
+            url="https://github.com/NEXORA-UIT/ai/commit/sha2",
+            title="Second commit that will be truncated " + ("B" * 80),
+        ),
+    )
+    evidence = _RequestEvidence(Limits(max_context_chars=110), BOARD_ID)
+    rendered = evidence.add_github(
+        items,
+        formatter=lambda labels: "\n".join(
+            f"- {lbl} {item.title}" for lbl, item in zip(labels, items, strict=True)
+        ),
+    )
+    assert "- [G1]" in rendered
+    assert "- [G2]" not in rendered
+    assert "G1" in evidence.github
+    assert "G2" not in evidence.github

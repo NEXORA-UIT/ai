@@ -168,3 +168,55 @@ def test_scanned_blank_pdf_raises_scanned_pdf_no_text_and_returns_422(
         )
     assert res.status_code == 422
     assert "SCANNED_PDF_NO_TEXT" in res.json()["detail"]
+
+
+def test_malformed_docx_xml_and_caps_raise_clean_validation_errors() -> None:
+    import zipfile
+
+    from src.ingestion.exceptions import PageLimitExceededError
+    from src.ingestion.extraction.python_fallback import (
+        MAX_DOCX_UNCOMPRESSED_BYTES,
+        extract_with_python_fallback,
+    )
+
+    mime_docx = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    bad_xml_buf = io.BytesIO()
+    with zipfile.ZipFile(bad_xml_buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types>")
+        zf.writestr("_rels/.rels", "<Relationships/>")
+        zf.writestr("word/document.xml", "<w:document><unclosed>")
+    with pytest.raises(FileValidationError):
+        extract_with_python_fallback(bad_xml_buf.getvalue(), "bad.docx", mime_docx)
+
+    # Zip-bomb guard: crafted repetitive XML expanding beyond cap is rejected.
+    bomb_buf = io.BytesIO()
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", b"A" * (MAX_DOCX_UNCOMPRESSED_BYTES + 1024))
+    with pytest.raises(FileValidationError):
+        extract_with_python_fallback(bomb_buf.getvalue(), "bomb.docx", mime_docx)
+
+    # max_pages pre-check rejects before extracting text.
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_blank_page(width=100, height=100)
+    pdf_buf = io.BytesIO()
+    writer.write(pdf_buf)
+    with pytest.raises(PageLimitExceededError):
+        extract_with_python_fallback(
+            pdf_buf.getvalue(), "many.pdf", "application/pdf", max_pages=1
+        )
+
+
+def test_tika_connect_timeout_raises_connection_error() -> None:
+    import httpx
+
+    from src.ingestion.extraction.tika_client import TikaClient
+
+    client = TikaClient(endpoint="http://127.0.0.1:9998", timeout=5.0)
+    with patch.object(
+        httpx.Client, "put", side_effect=httpx.ConnectTimeout("connect timed out")
+    ):
+        with pytest.raises(TikaConnectionError):
+            client.extract_bytes(b"%PDF-1.4", "a.pdf", "application/pdf")
