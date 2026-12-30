@@ -731,3 +731,28 @@ def test_post_delta_deadline_exceeded_and_tool_preamble_emit_replace():
     )
     assert res2.status == "answered"
     assert ("replace", {"request_id": "request-1", "text": ""}) in events2
+
+
+def test_markdown_links_and_domain_labels_not_flagged_as_citations():
+    model = FakeModel(
+        search(),
+        ModelReply(
+            "Xem [Xem spec S1](https://example.com) và "
+            "[Release G2](https://github.com/NEXORA-UIT/ai) ở [Mục C1]: "
+            "phát hành 1/12 [S1]"
+        ),
+    )
+    res = execute(model, FakeRetriever((CHUNK,)))
+    assert res.status == "answered"
+    assert len(res.citations) == 1
+
+    # Pure spoofed/nested/UUID brackets must still fail validation.
+    for bad in (
+        "Bad [S1, S2]",
+        "Bad [[S99]]",
+        "Bad [document-fake]",
+        "Bad [11111111-1111-4111-8111-111111111111]",
+    ):
+        assert_stopped(
+            execute(FakeModel(search(), ModelReply(bad))), "invalid_citation"
+        )

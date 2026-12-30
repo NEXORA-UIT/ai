@@ -123,19 +123,29 @@ def _build_instructions(
 
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
+_CITATION_SHAPE_RE = re.compile(r"^[SCG]\d+$")
 _CITATION_LIKE_RE = re.compile(
-    r"(?:^[SCG]\d+$|\b[SCG]\d+\b|(?i:^document-)"
-    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b)"
+    r"^(?:[SCG]\d+(?:\s*[,;/]\s*[SCG]\d+)*|\[+[SCG]\d+\]*|(?i:document-[\w-]+)"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
 )
 
 
 def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
     label = match.group(1).strip()
-    # Validate citation-shaped labels ([S1], [C2], [G3], [S99]), spoofed/nested
-    # citation brackets ([S1, S2], [[S99]]), and raw [document-*] IDs. Prose,
-    # Vietnamese tags ([Cao], [Quá hạn]), [P1], [Sprint 1], and markdown links
-    # are ignored.
-    return not bool(_CITATION_LIKE_RE.search(label))
+    # Always validate pure citation labels ([S1], [C2], [G3], [S99]), even next
+    # to digits/letters (ngày 12[S1]) or '(' ([S99](url)).
+    if _CITATION_SHAPE_RE.fullmatch(label):
+        return False
+    # Ignore identifier indexing (arr[0]) and markdown link labels
+    # ([Xem spec S1](https://...)).
+    start, end = match.span()
+    if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
+        return True
+    if end < len(text) and text[end] == "(":
+        return True
+    # Validate spoofed/nested citation brackets ([S1, S2], [[S99]]),
+    # [document-*] IDs, and raw UUID brackets; ignore VN/domain tags.
+    return not bool(_CITATION_LIKE_RE.fullmatch(label))
 
 
 def _extract_citation_labels(text: str) -> list[str]:

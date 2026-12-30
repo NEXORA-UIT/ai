@@ -9,7 +9,7 @@ import os
 import httpx
 import pytest
 
-from src.ingestion.exceptions import EmptyDocumentError
+from src.ingestion.exceptions import ScannedPdfNoTextError
 from src.ingestion.pipeline import extract_and_clean
 from tests.ingestion.fixtures import (
     create_sample_docx,
@@ -107,5 +107,5 @@ class TestTikaLiveIntegration:
         empty_pdf = tmp_path / "blank.pdf"
         create_sample_empty_text_pdf(empty_pdf)
 
-        with pytest.raises(EmptyDocumentError):
+        with pytest.raises(ScannedPdfNoTextError):
             extract_and_clean(empty_pdf, tika_endpoint=TIKA_ENDPOINT)

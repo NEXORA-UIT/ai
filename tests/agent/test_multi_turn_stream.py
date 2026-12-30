@@ -231,6 +231,7 @@ def test_stream_context_scope_error_and_cancellation() -> None:
 
 
 def test_extended_runtime_profile_for_stream_and_multi_turn(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     captured_session: dict = {}
 
     class DummySession:

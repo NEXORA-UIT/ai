@@ -135,7 +135,13 @@ def extract_and_clean(
         logger.warning(
             "tika_unreachable_using_python_fallback mime_type=%s", mime_type
         )
-        content = resolved_path.read_bytes()
+        with resolved_path.open("rb") as source:
+            content = source.read(max_file_size_bytes + 1)
+        if len(content) > max_file_size_bytes:
+            raise FileTooLargeError(
+                f"File '{resolved_path.name}' exceeds the "
+                f"{max_file_size_bytes}-byte limit"
+            ) from None
         extraction = extract_with_python_fallback(
             content, resolved_path.name, mime_type, max_pages=max_pages
         )

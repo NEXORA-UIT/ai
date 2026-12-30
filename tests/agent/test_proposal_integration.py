@@ -391,6 +391,7 @@ def test_proposal_limit_and_extended_runtime_profile(monkeypatch) -> None:
         def complete(self, req):
             return ModelReply("stop")
 
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(
         "src.agent.service.create_llm_session",
         lambda *, clock=None, **kw: captured_session.update(kw) or DummySession(),

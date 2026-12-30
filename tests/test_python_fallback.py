@@ -149,8 +149,13 @@ def test_scanned_blank_pdf_raises_scanned_pdf_no_text_and_returns_422(
         with pytest.raises(ScannedPdfNoTextError):
             extract_and_clean(vf)
 
+    from contextlib import nullcontext
+
     monkeypatch.setenv("AI_SERVICE_API_KEY", "k")
     monkeypatch.setenv("AI_UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
+    monkeypatch.setattr(
+        documents_api, "board_kb_session", lambda *_a, **_kw: nullcontext()
+    )
     monkeypatch.setattr(
         documents_api,
         "ingest_file_to_storage",
@@ -220,3 +225,17 @@ def test_tika_connect_timeout_raises_connection_error() -> None:
     ):
         with pytest.raises(TikaConnectionError):
             client.extract_bytes(b"%PDF-1.4", "a.pdf", "application/pdf")
+
+
+def test_fallback_read_enforces_max_file_size_bytes(tmp_path) -> None:
+    from src.ingestion.exceptions import FileTooLargeError
+
+    oversized_pdf = tmp_path / "big.pdf"
+    oversized_pdf.write_bytes(b"%PDF-1.4" + b"x" * 100)
+    vf = ValidatedFile(oversized_pdf, "application/pdf", 10)
+    with patch(
+        "src.ingestion.extraction.tika_client.TikaClient.extract_validated_file",
+        side_effect=TikaConnectionError("offline"),
+    ):
+        with pytest.raises(FileTooLargeError):
+            extract_and_clean(vf, max_file_size_bytes=16)

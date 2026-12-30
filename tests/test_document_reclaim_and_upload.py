@@ -195,6 +195,11 @@ def test_upload_cleans_staged_dir_even_without_storage_key(
             total_chunks=1, total_tokens=10
         )
 
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        documents_api, "board_kb_session", lambda *_a, **_kw: nullcontext()
+    )
     monkeypatch.setattr(documents_api, "ingest_file_to_storage", fake_ingest)
     with TestClient(create_app()) as client:
         res = client.post(

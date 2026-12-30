@@ -476,3 +476,63 @@ def test_missing_native_call_id_does_not_modify_signed_parts():
     assert result["name"] == TOOL_NAME
     assert "id" not in result  # Native call never supplied this optional ID.
     wire.assert_closed()
+
+
+def test_reuse_client_evicts_cached_client_on_retry_and_rejects_sub_ms_timeout(
+    monkeypatch,
+):
+    from src.providers.gemini import client as gemini_client
+
+    monkeypatch.setattr(gemini_client, "_retry_delay_seconds", lambda _idx: 0.0)
+    created = []
+
+    class FakeAio:
+        def __init__(self, idx):
+            self.idx = idx
+            self.closed = False
+            self.models = self
+
+        async def generate_content(self, **_kw):
+            if self.idx == 0:
+                raise gemini_client.errors.APIError(503, {"error": {"message": "busy"}})
+            return gemini_client.types.GenerateContentResponse(
+                candidates=[
+                    {
+                        "finish_reason": "STOP",
+                        "content": {"role": "model", "parts": [{"text": "ok"}]},
+                    }
+                ]
+            )
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeClient:
+        def __init__(self, idx):
+            self.aio = FakeAio(idx)
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def factory(**_kw):
+        c = FakeClient(len(created))
+        created.append(c)
+        return c
+
+    provider = GeminiLlmProvider(
+        api_key="k",
+        client_factory=factory,
+        diagnostics=False,
+        reuse_client=True,
+    )
+    reply = asyncio.run(provider.generate(agent(), timeout_seconds=10.0))
+    assert reply.text == "ok"
+    assert len(created) == 2
+    assert created[0].aio.closed is True
+    assert created[0].closed is True
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(provider.generate(agent(), timeout_seconds=0.0005))
+    assert len(created) == 2
+    asyncio.run(provider.aclose())

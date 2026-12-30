@@ -461,12 +461,22 @@ class GeminiLlmProvider:
         except Exception:
             raise LlmConfigurationError("invalid_provider_config") from None
 
+    async def _evict_cached_client(self, client, diagnostic) -> None:
+        if self._cached_client is client:
+            self._cached_client = None
+            self._cached_loop = None
+        with diagnostic.phase("cleanup"):
+            try:
+                await client.aio.aclose()
+            finally:
+                client.close()
+
     async def _generate(self, request, *, timeout_seconds, diagnostic):
         contents, config = self._prepare_request(request, diagnostic)
         deadline = time.monotonic() + timeout_seconds
         for attempt in range(_MAX_RETRIES + 1):
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < 0.001:
                 raise TimeoutError("LLM provider timed out")
             attempt_timeout = min(remaining, _MAX_ATTEMPT_TIMEOUT_SECONDS)
             client, should_close = await self._acquire_client(
@@ -512,13 +522,16 @@ class GeminiLlmProvider:
                             await client.aio.aclose()
                         finally:
                             client.close()
+                elif retryable_exc is not None:
+                    await self._evict_cached_client(client, diagnostic)
 
+            if retryable_exc is None:
+                raise LlmProtocolError() from None
             remaining_after = deadline - time.monotonic()
             if (
                 attempt >= _MAX_RETRIES
                 or remaining_after < _MIN_RETRY_REMAINING_SECONDS
             ):
-                assert retryable_exc is not None
                 raise retryable_exc from None
             delay = min(_retry_delay_seconds(attempt), max(0.0, remaining_after - 0.1))
             if delay > 0:
@@ -531,7 +544,7 @@ class GeminiLlmProvider:
         deadline = time.monotonic() + timeout_seconds
         for attempt in range(_MAX_RETRIES + 1):
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < 0.001:
                 raise TimeoutError("LLM provider timed out")
             attempt_timeout = min(remaining, _MAX_ATTEMPT_TIMEOUT_SECONDS)
             client, should_close = await self._acquire_client(
@@ -650,13 +663,16 @@ class GeminiLlmProvider:
                             await client.aio.aclose()
                         finally:
                             client.close()
+                elif retryable_exc is not None:
+                    await self._evict_cached_client(client, diagnostic)
 
+            if retryable_exc is None:
+                raise LlmProtocolError() from None
             remaining_after = deadline - time.monotonic()
             if (
                 attempt >= _MAX_RETRIES
                 or remaining_after < _MIN_RETRY_REMAINING_SECONDS
             ):
-                assert retryable_exc is not None
                 raise retryable_exc from None
             delay = min(_retry_delay_seconds(attempt), max(0.0, remaining_after - 0.1))
             if delay > 0:
