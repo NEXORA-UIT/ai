@@ -66,6 +66,45 @@ def test_agent_chat_forwards_history_user_role_and_domain(monkeypatch) -> None:
     assert kwargs["history"][0].content == "Initial question"
 
 
+def test_agent_chat_response_exposes_provider_and_model(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    run_result = RunResult(
+        request_id="req-pm",
+        status="answered",
+        reason_code="answered",
+        answer="Ok.",
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+    )
+    with patch("src.api.agent.chat_with_agent", return_value=run_result):
+        with TestClient(create_app()) as client:
+            res = client.post(
+                "/v1/agent/chat",
+                headers={"Authorization": f"Bearer {API_KEY}"},
+                json={"question": "Status?", "board_id": BOARD_ID},
+            )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["provider"] == "gemini"
+    assert body["model"] == "gemini-3.5-flash-lite"
+
+
+def test_agent_chat_stream_silent_worker_exit_returns_error(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+
+    def silent_exit(question, board_id, *, on_event, cancel_event=None, **kwargs):
+        return None
+
+    with patch("src.api.agent.stream_chat_with_agent", side_effect=silent_exit):
+        with TestClient(create_app(), raise_server_exceptions=False) as client:
+            res = client.post(
+                "/v1/agent/chat/stream",
+                headers={"Authorization": f"Bearer {API_KEY}"},
+                json={"question": "Hello", "board_id": BOARD_ID},
+            )
+    assert res.status_code == 500
+
+
 def test_agent_chat_stream_emits_ordered_sse_events(monkeypatch) -> None:
     monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
 

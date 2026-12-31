@@ -308,7 +308,7 @@ def test_agent_missing_gemini_key_is_configuration(monkeypatch):
     ],
 )
 def test_markdown_cannot_bypass_existing_reference_validation(monkeypatch, text):
-    install(monkeypatch, search(), ModelReply(text))
+    install(monkeypatch, search(), ModelReply(text), ModelReply(text))
     result = agent_service.chat_with_agent("q", BOARD, retriever=Retriever())
     assert result.status == "invalid_citation" and not result.citations
 

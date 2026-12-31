@@ -115,3 +115,27 @@ def test_factory_forwards_thinking_level_and_budget_seconds(monkeypatch, request
     assert reply.text == "ok"
     assert captured[0]["thinking_level"] == "low"
     assert 40.0 < timeouts[0] <= 45.0
+
+
+def test_factory_wires_platform_fallback_model_only_when_configured_and_different(
+    monkeypatch,
+):
+    from src.providers.llm.factory import LlmRuntimeConfig
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-key")
+    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
+
+    session = create_llm_session(llm_config=None)
+    assert session._fallback_target == ("gemini", "gemini-2.5-flash")
+    assert session._fallback_factory is not None
+
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+    same_session = create_llm_session(llm_config=None)
+    assert same_session._fallback_factory is None
+
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
+    byok_session = create_llm_session(
+        llm_config=LlmRuntimeConfig(provider="gemini", api_key="byok-key")
+    )
+    assert byok_session._fallback_factory is None

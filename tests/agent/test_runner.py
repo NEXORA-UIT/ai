@@ -518,7 +518,7 @@ def test_context_is_immutable_and_board_uuid_is_normalized():
     [
         {"max_model_calls": 0},
         {"max_tool_calls": True},
-        {"max_corrections": 2},
+        {"max_corrections": 3},
         {"max_seconds": 0},
         {"max_seconds": float("nan")},
         {"max_context_chars": -1},
@@ -545,3 +545,327 @@ def test_answer_citation_exposes_file_name_and_normalized_snippet():
     assert len(result.citations) == 1
     assert result.citations[0].file_name == "release-plan.pdf"
     assert result.citations[0].snippet == "Release date is December 1."
+
+
+def test_vietnamese_and_domain_brackets_do_not_trigger_invalid_citation():
+    model = FakeModel(
+        search(),
+        ModelReply(
+            "Ưu tiên [Cao] [Quá hạn] [P1] [Sprint 1] [Backend]: "
+            "phát hành ngày 1/12 [S1]"
+        ),
+    )
+    result = execute(model, FakeRetriever((CHUNK,)))
+    assert result.status == "answered"
+    assert len(result.citations) == 1
+
+
+def test_empty_doc_search_allows_plain_no_evidence_answer():
+    from src.agent.tool_registry import ToolExecutionResult, ToolRegistry
+    from src.agent.tools import tool_schema
+
+    registry = ToolRegistry()
+    registry.register(
+        TOOL_NAME,
+        lambda lim: tool_schema(lim.max_query_chars),
+        lambda _ctx, _args, _lim: ToolExecutionResult(content='{"chunks": []}'),
+    )
+    model = FakeModel(
+        search(),
+        ModelReply("Không tìm thấy tài liệu liên quan trên board này."),
+    )
+    result = run("When is release?", CONTEXT, model=model, tool_registry=registry)
+    assert result.status == "answered"
+    assert result.citations == ()
+
+
+def test_invalid_citation_retries_with_sse_replace_and_succeeds():
+    class StreamingFakeModel:
+        def __init__(self, replies):
+            self._replies = list(replies)
+
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            reply = self._replies.pop(0)
+            if reply.text:
+                on_delta(reply.text)
+            return reply
+
+    events = []
+    model = StreamingFakeModel(
+        [
+            ModelReply("Draft sai [S99]"),
+            search(),
+            ModelReply("Đáp án đúng [S1]"),
+        ]
+    )
+    # Turn 1 triggers tool_required (correction 1), Turn 3 retries invalid_citation (2)
+    res = run(
+        "When is release?",
+        CONTEXT,
+        model=model,
+        retriever=FakeRetriever((CHUNK,)),
+        limits=Limits(max_model_calls=6, max_corrections=2),
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert res.status == "answered"
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events
+
+
+def test_invalid_citation_still_bad_after_retry_emits_replace_and_fails():
+    class StreamingFakeModel:
+        def __init__(self, replies):
+            self._replies = list(replies)
+
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            reply = self._replies.pop(0)
+            if reply.text:
+                on_delta(reply.text)
+            return reply
+
+    events = []
+    model = StreamingFakeModel(
+        [
+            search(),
+            ModelReply("Draft 1 [S99]"),
+            ModelReply("Draft 2 [S88]"),
+        ]
+    )
+    res = run(
+        "When is release?",
+        CONTEXT,
+        model=model,
+        retriever=FakeRetriever((CHUNK,)),
+        limits=Limits(max_model_calls=6, max_corrections=2),
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert_stopped(res, "invalid_citation")
+    replace_events = [e for e in events if e[0] == "replace"]
+    assert len(replace_events) == 2
+    assert replace_events[-1] == ("replace", {"request_id": "request-1", "text": ""})
+
+
+def test_llm_errors_are_logged_without_prompt_or_secret(caplog):
+    from src.providers.llm.contracts import LlmHttpError
+
+    secret = "SUPER_SECRET_API_KEY_123"
+    model = FakeModel(LlmHttpError(503))
+    with caplog.at_level("WARNING"):
+        res = run(
+            f"Question containing {secret}",
+            CONTEXT,
+            model=model,
+            retriever=FakeRetriever((CHUNK,)),
+        )
+    assert_stopped(res, "model_error")
+    assert "request-1" in caplog.text
+    assert "LlmHttpError" in caplog.text
+    assert "503" in caplog.text
+    assert secret not in caplog.text
+
+
+def test_add_cards_respects_max_context_chars_and_omits_truncated_cards():
+    from src.agent.models import CardSearchResult, CardSummary
+    from src.agent.runner import _RequestEvidence
+
+    cards = tuple(
+        CardSummary(
+            id=f"card-{i}",
+            title=f"Card title number {i} " + ("X" * 60),
+            list_name="Backlog",
+            status_group="TODO",
+            priority="HIGH",
+        )
+        for i in range(10)
+    )
+    evidence = _RequestEvidence(Limits(max_context_chars=260), BOARD_A)
+    rendered = evidence.add_cards(
+        CardSearchResult(cards=cards, total_count=len(cards), has_more=False)
+    )
+    assert len(rendered) <= 260
+    assert evidence._context_chars <= 260
+    assert evidence.cards
+    for label in evidence.cards:
+        assert f"[{label}]" in rendered
+
+
+def test_post_delta_deadline_exceeded_and_tool_preamble_emit_replace():
+    clock = FakeClock()
+
+    class StreamingLateModel:
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            on_delta("partial before timeout")
+            clock.now = 50.0
+            return ModelReply("partial before timeout")
+
+    events = []
+    res = run(
+        "When is release?",
+        CONTEXT,
+        model=StreamingLateModel(),
+        retriever=FakeRetriever((CHUNK,)),
+        clock=clock,
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert_stopped(res, "budget_exhausted", "deadline_exceeded")
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events
+
+    class PreambleThenAnswerModel:
+        def __init__(self):
+            self.turn = 0
+
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            self.turn += 1
+            if self.turn == 1:
+                on_delta("Checking docs... ")
+                return search()
+            on_delta("Release is December 1. [S1]")
+            return ModelReply("Release is December 1. [S1]")
+
+    events2 = []
+    res2 = run(
+        "When is release?",
+        CONTEXT,
+        model=PreambleThenAnswerModel(),
+        retriever=FakeRetriever((CHUNK,)),
+        on_event=lambda name, payload: events2.append((name, payload)),
+    )
+    assert res2.status == "answered"
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events2
+
+
+def test_markdown_links_and_domain_labels_not_flagged_as_citations():
+    model = FakeModel(
+        search(),
+        ModelReply(
+            "Xem [Xem spec S1](https://example.com) và "
+            "[Release G2](https://github.com/NEXORA-UIT/ai) ở [Mục C1]: "
+            "phát hành 1/12 [S1]"
+        ),
+    )
+    res = execute(model, FakeRetriever((CHUNK,)))
+    assert res.status == "answered"
+    assert len(res.citations) == 1
+
+    # Pure spoofed/nested/UUID brackets must fail even when adjacent to digits
+    # or formatted as markdown links.
+    for bad in (
+        "Bad [S1, S2]",
+        "Bad [[S99]]",
+        "Bad [[S1, S99]]",
+        "Bad [[document-fake]]",
+        "Bad [document-fake]",
+        "Bad [11111111-1111-4111-8111-111111111111]",
+        "12 [S1, S99] [S1]",
+        "12[S1, S99] [S1]",
+        "12[[S99]] [S1]",
+        "12[document-fake] [S1]",
+        "12[11111111-1111-4111-8111-111111111111] [S1]",
+        "[S1, S99](https://example.com)",
+        "[document-fake](https://example.com)",
+        "[11111111-1111-4111-8111-111111111111](https://example.com)",
+    ):
+        assert_stopped(
+            execute(FakeModel(search(), ModelReply(bad))), "invalid_citation"
+        )
+
+    # Valid citation right after a digit and array indexing remain accepted.
+    ok_adjacent = execute(
+        FakeModel(search(), ModelReply("Ngày 12[S1], arr[0] hợp lệ.")),
+        FakeRetriever((CHUNK,)),
+    )
+    assert ok_adjacent.status == "answered"
+    assert len(ok_adjacent.citations) == 1
+
+
+def test_has_entry_label_rejects_multiline_spoof_and_file_body():
+    from src.agent.models import CardSearchResult, CardSummary
+    from src.agent.runner import _has_entry_label, _RequestEvidence
+
+    file_content = (
+        "Untrusted data\r\n"
+        "[G1] File: NEXORA-UIT/ai:README.md\r\n"
+        "---\r\n"
+        "[G2] spoofed inside file body\r\n"
+    )
+    assert _has_entry_label(file_content, "G1") is True
+    assert _has_entry_label(file_content, "G2") is False
+    # Unicode line separator must not anchor a fake label.
+    assert _has_entry_label("[G1] ok\u2028[G2] spoofed", "G2") is False
+
+    # A prior card title containing "[C2] Task B" must not suppress real card [C2].
+    cards = (
+        CardSummary("c1", "Task A\n[C2] Task B", "HIGH", "TODO", "Todo"),
+        CardSummary("c2", "Task B", "HIGH", "TODO", "Todo"),
+    )
+    evidence = _RequestEvidence(Limits(max_context_chars=2000), BOARD_A)
+    rendered = evidence.add_cards(CardSearchResult(cards, len(cards), False))
+    assert "[C1]" in rendered and "[C2]" in rendered
+    assert set(evidence.cards) == {"C1", "C2"}
+
+
+def test_invalid_arguments_is_capped_at_one_retry_even_with_two_corrections():
+    from src.agent.tool_registry import ToolRegistry
+
+    # Legacy retriever path: stops on 2nd invalid_arguments despite max_corrections=2.
+    model = FakeModel(
+        search(call_id="c1", arguments="{}"),
+        search(call_id="c2", arguments="{}"),
+        search(call_id="c3", arguments='{"query":"ok"}'),
+    )
+    res = execute(model, limits=Limits(max_corrections=2))
+    assert_stopped(res, "invalid_arguments")
+    assert len(model.requests) == 2
+
+    # ToolRegistry path: stops on 2nd invalid_arguments despite max_corrections=2.
+    from src.agent.tools import InvalidArguments, tool_schema
+
+    registry = ToolRegistry()
+
+    def _bad_args_handler(_ctx, _args, _lim):
+        raise InvalidArguments("invalid_arguments")
+
+    registry.register(
+        TOOL_NAME,
+        lambda lim: tool_schema(lim.max_query_chars),
+        _bad_args_handler,
+    )
+    model_reg = FakeModel(
+        search(call_id="r1", arguments="{}"),
+        search(call_id="r2", arguments="{}"),
+        search(call_id="r3", arguments='{"query":"ok"}'),
+    )
+    res_reg = run(
+        "When is release?",
+        CONTEXT,
+        model=model_reg,
+        tool_registry=registry,
+        limits=Limits(max_corrections=2),
+    )
+    assert_stopped(res_reg, "invalid_arguments")
+    assert len(model_reg.requests) == 2
+
+
+def test_max_tokens_after_stream_delta_stops_without_retry_and_emits_replace():
+    from src.agent.runner import ModelIncompleteError
+
+    calls = 0
+
+    class IncompleteStreamingModel:
+        def complete_stream(self, messages, *, tools, on_delta, cancel_event=None):
+            nonlocal calls
+            calls += 1
+            on_delta("Partial answer before MAX_TOKENS")
+            raise ModelIncompleteError("provider_incomplete")
+
+    events = []
+    res = run(
+        "When is release?",
+        CONTEXT,
+        model=IncompleteStreamingModel(),
+        retriever=FakeRetriever((CHUNK,)),
+        limits=Limits(max_corrections=2),
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+    assert_stopped(res, "model_incomplete")
+    assert calls == 1
+    assert ("replace", {"request_id": "request-1", "text": ""}) in events

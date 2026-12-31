@@ -42,6 +42,10 @@ if TYPE_CHECKING:
 _URL_PASSWORD_RE = re.compile(
     r"(?P<prefix>(?:postgres(?:ql)?|https?|ftp)://[^:]+:)(?P<pass>[^@]+)(?P<suffix>@)"
 )
+# Matches Backend retry safety window: retryKnowledgeDocument mints a fresh
+# processingGeneration with reclaim=True, so same-generation retries reclaim
+# immediately while mismatched-generation retries wait until DB-clock TTL expires.
+STALE_PROCESSING_TTL_MINUTES = 10
 _DATABASE_URL_RE = re.compile(r"(?:postgres(?:ql)?|postgresql\+psycopg)://[^\s'\"]+")
 _SQL_STATEMENT_RE = re.compile(
     r"(?i)\b(SELECT|INSERT INTO|UPDATE|DELETE FROM|"
@@ -270,16 +274,24 @@ class DocumentStorage:
                         if inserted is not None:
                             return target_id_str, new_token
 
-                        # Document already exists, lock and inspect row
+                        # Document already exists, lock and inspect row using DB clock
+                        # to avoid host-vs-database clock skew on stale TTL checks.
                         cur.execute(
                             """
                             SELECT id, board_id, uploaded_by, status, processing_token,
-                                   processing_generation, deleted_at
+                                   processing_generation, deleted_at, updated_at,
+                                   (
+                                       updated_at <= CURRENT_TIMESTAMP
+                                       - (%(stale_minutes)s * INTERVAL '1 minute')
+                                   ) AS is_stale_processing
                             FROM documents
                             WHERE id = %(id)s
                             FOR UPDATE;
                             """,
-                            {"id": target_id_str},
+                            {
+                                "id": target_id_str,
+                                "stale_minutes": STALE_PROCESSING_TTL_MINUTES,
+                            },
                         )
                         row = cur.fetchone()
                         if row is None:
@@ -293,6 +305,11 @@ class DocumentStorage:
                             str(row[5]) if len(row) > 5 and row[5] else None
                         )
                         deleted_at = row[6] if len(row) > 6 else None
+                        is_stale_processing = (
+                            bool(row[8])
+                            if len(row) > 8 and row[8] is not None
+                            else False
+                        )
 
                         if deleted_at is not None:
                             raise DocumentDeletedError(
@@ -305,14 +322,21 @@ class DocumentStorage:
                                 f"{existing_board}, cannot claim for board {board_str}."
                             )
 
-                        if (
+                        gen_mismatch = (
                             existing_generation is not None
                             and generation_str != existing_generation
-                        ):
-                            raise ProcessingOwnershipLostError(
-                                f"Processing generation mismatch for document "
-                                f"{target_id_str}."
+                        )
+                        if gen_mismatch:
+                            allow_stale_reclaim = (
+                                reclaim
+                                and existing_status == DocumentStatus.PROCESSING
+                                and is_stale_processing
                             )
+                            if not allow_stale_reclaim:
+                                raise ProcessingOwnershipLostError(
+                                    f"Processing generation mismatch for document "
+                                    f"{target_id_str}."
+                                )
 
                         if existing_status == DocumentStatus.PROCESSING and not reclaim:
                             raise DocumentProcessingConflictError(

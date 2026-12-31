@@ -146,7 +146,8 @@ class TikaClient:
         url = f"{self.endpoint}/rmeta/text"
 
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            http_timeout = httpx.Timeout(self.timeout, connect=min(3.0, self.timeout))
+            with httpx.Client(timeout=http_timeout) as client:
                 res = client.put(url, content=content, headers=headers)
 
                 # Fallback to /tika and /meta if /rmeta/text returns 404
@@ -167,6 +168,11 @@ class TikaClient:
                         f"Invalid JSON response from Tika for '{file_name}': {e}"
                     ) from e
 
+        except httpx.ConnectTimeout as e:
+            raise TikaConnectionError(
+                f"Connection to Apache Tika server at {self.endpoint} timed out. "
+                "Please verify that Tika is running."
+            ) from e
         except httpx.ConnectError as e:
             raise TikaConnectionError(
                 f"Cannot connect to Apache Tika server at {self.endpoint}. "

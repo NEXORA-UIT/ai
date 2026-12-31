@@ -61,6 +61,8 @@ uv run --locked uvicorn src.main:app --host 127.0.0.1 --port 8000 --reload
 
 Open `http://127.0.0.1:8000/health`. The authenticated upload and search routes also appear in `/docs` when `AI_SERVICE_API_KEY` is configured.
 
+> **PDF/DOCX extraction:** Production/Docker runs Apache Tika on `:9998` as the primary extractor (`docker compose up -d`). When Tika is unreachable during local Python dev (connect timeout `3s`), ingestion automatically falls back to `pypdf` and `python-docx`. Scanned PDFs with no text layer return HTTP `422` (`SCANNED_PDF_NO_TEXT`).
+
 ## Run the development checks
 
 Run Ruff and the offline test suite locally. No local model cache is required. Live cloud tests require explicit opt-in.

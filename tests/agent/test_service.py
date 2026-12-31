@@ -369,8 +369,8 @@ def test_chat_with_agent_github_active_registers_tools_and_uses_github_profile(
         retriever=FakeRetriever([]),
         github_provider=FakeGitHub(),
     )
-    assert session_kwargs["thinking_level"] == "low"
-    assert session_kwargs["budget_seconds"] == 45.0
+    assert session_kwargs["thinking_level"] == "medium"
+    assert session_kwargs["budget_seconds"] == 55.0
 
     # Also verify concrete active_target after failover reports serving provider/model.
     events: list[tuple[str, dict[str, object]]] = []

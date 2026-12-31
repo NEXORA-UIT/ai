@@ -39,7 +39,7 @@ def validate_file(
 
     Args:
         file_path: Path to the target file.
-        max_size_bytes: Maximum allowed file size in bytes (default 25 MB).
+        max_size_bytes: Maximum allowed file size in bytes (default 15 MB).
 
     Returns:
         tuple[Path, str, int]: (resolved_path, mime_type, file_size_bytes).

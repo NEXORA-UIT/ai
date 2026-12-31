@@ -383,3 +383,5 @@ class AgentChatResponse(BaseModel):
     github_references: list[AgentGitHubReference] = Field(default_factory=list)
     proposed_actions: list[AgentProposedAction] = Field(default_factory=list)
     usage: AgentUsageMetrics | None = None
+    provider: str | None = None
+    model: str | None = None
