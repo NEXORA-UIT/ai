@@ -421,7 +421,28 @@ def test_read_card_attachment_propagates_evidence_scope_error() -> None:
 
 
 def test_meta_question_with_history_answers_without_tool_required() -> None:
-    from src.agent.runner import Message
+    from src.agent.runner import Message, _is_conversation_meta_question
+
+    # Positive VN & EN meta-questions (including live Prompt 3 phrasing).
+    for q in (
+        "Tóm tắt lại 2 câu trả lời trước của bạn.",
+        "Nhắc lại phản hồi vừa rồi giúp tôi",
+        "Bạn vừa trả lời gì vậy?",
+        "Tóm tắt lại những gì ở trên",
+        "hello, what were my previous questions?",
+        "Summarize your previous 2 answers",
+        "Recap the last reply",
+    ):
+        assert _is_conversation_meta_question(q) is True, f"Expected meta: {q}"
+
+    # Negative guards: board/card queries must NOT bypass tool_required.
+    for q in (
+        "Tóm tắt tiến độ Sprint 1",
+        "Tóm tắt các card đang có",
+        "Kiểm tra bug của lượt trước khi deploy",
+        "Xem chi tiết card và câu trả lời trước khi đóng",
+    ):
+        assert _is_conversation_meta_question(q) is False, f"Expected non-meta: {q}"
 
     class _HistoryOnlyModel:
         def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
@@ -432,14 +453,18 @@ def test_meta_question_with_history_answers_without_tool_required() -> None:
         board_provider=_RichBoardProvider(),
         user_role="PM",
     )
-    res = chat_with_agent(
+    for prompt in (
         "hello, what were my previous questions?",
-        BOARD_ID,
-        model=_HistoryOnlyModel(),
-        retriever=MagicMock(),
-        tool_registry=reg,
-        history=(Message("user", "What is Sprint 1 progress?"),),
-        user_role="PM",
-    )
-    assert res.status == "answered"
-    assert "Sprint 1" in (res.answer or "")
+        "Tóm tắt lại 2 câu trả lời trước của bạn.",
+    ):
+        res = chat_with_agent(
+            prompt,
+            BOARD_ID,
+            model=_HistoryOnlyModel(),
+            retriever=MagicMock(),
+            tool_registry=reg,
+            history=(Message("user", "What is Sprint 1 progress?"),),
+            user_role="PM",
+        )
+        assert res.status == "answered"
+        assert "Sprint 1" in (res.answer or "")

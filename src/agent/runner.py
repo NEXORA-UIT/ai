@@ -210,10 +210,23 @@ def _has_entry_label(content: str, label: str) -> bool:
 
 
 _CONVERSATION_META_RE = re.compile(
-    r"(?i)(?:\b(?:v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m)|tr[uư][oớ]c\s*[đd][oó]|"
-    r"c[aâ]u\s*h[oỏ]i\s*tr[uư][oớ]c|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n|"
-    r"previous\s+(?:question|questions|message|messages|turn)|"
-    r"last\s+message|conversation|history|what\s+did\s+i\s+ask)\b)"
+    r"(?i)(?:\b(?:v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m|tr[aả]\s*l[oờ]i|"
+    r"[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|li[eệ]t\s*k[eê])"
+    r"|tr[uư][oớ]c\s*[đd][oó]"
+    r"|(?:c[aâ]u\s*(?:h[oỏ]i|tr[aả]\s*l[oờ]i)|ph[aả]n\s*h[oồ]i|"
+    r"tin\s*nh[aắ]n|l[uư][oợ]t(?:\s*tr[aả]\s*l[oờ]i)?)\s*"
+    r"(?:tr[uư][oớ]c(?!\s*khi\b)|v[uừ]a\s*(?:r[oồ]i|n[aã]y|xong)|"
+    r"[oở]\s*tr[eê]n|b[eê]n\s*tr[eê]n)"
+    r"|(?:t[oó]m\s*t[aắ]t|nh[aắ]c|n[oó]i|vi[eế]t)\s*l[aạ]i\s+"
+    r"(?:nh[uữ]ng\s+g[iì]\s+)?(?:b[aạ]n\s+)?(?:[oở]|b[eê]n)\s*tr[eê]n"
+    r"|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n"
+    r"|previous\s+(?:\d+\s+)?(?:question|questions|answer|answers|"
+    r"reply|replies|response|responses|message|messages|turn|turns)"
+    r"|last\s+(?:question|answer|reply|response|message|turn)"
+    r"|(?:earlier|above)\s+(?:answer|answers|reply|replies|"
+    r"response|responses|message|messages|turn|turns)"
+    r"|conversation|history|what\s+did\s+(?:i|you|we)\s+"
+    r"(?:ask|say|answer|propose|reply))\b)"
 )
 
 
