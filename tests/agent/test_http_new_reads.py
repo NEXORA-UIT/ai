@@ -62,11 +62,54 @@ def test_get_card_details_parses_all_sections_and_enforces_scope() -> None:
                         "role": "PM",
                     }
                 ],
-                "labels": [{"id": "77777777-7777-4777-8777-777777777777", "name": "Bug", "color": "#ef4444"}],
-                "tasks": [{"id": "88888888-8888-4888-8888-888888888888", "title": "Write tests", "is_completed": False, "position": 1024}],
-                "dependencies": [{"id": "dep-1", "card_id": "99999999-9999-4999-8999-999999999999", "card_key": "CARD-001", "title": "Setup", "status_group": "DONE"}],
-                "attachments_meta": [{"id": ATTACH_ID, "file_name": "spec.pdf", "file_size": 1234, "mime_type": "application/pdf", "uploaded_by_name": "Alice", "created_at": "2026-12-02T00:00:00.000Z"}],
-                "git_activities": [{"id": "git-1", "repository": "NEXORA-UIT/be", "kind": "pull_request", "identifier": "12", "title": "Fix auth", "author": "alice", "branch": "feat/auth", "state": "open", "url": "https://github.com/NEXORA-UIT/be/pull/12", "timestamp": "2026-12-03T00:00:00.000Z"}],
+                "labels": [
+                    {
+                        "id": "77777777-7777-4777-8777-777777777777",
+                        "name": "Bug",
+                        "color": "#ef4444",
+                    }
+                ],
+                "tasks": [
+                    {
+                        "id": "88888888-8888-4888-8888-888888888888",
+                        "title": "Write tests",
+                        "is_completed": False,
+                        "position": 1024,
+                    }
+                ],
+                "dependencies": [
+                    {
+                        "id": "dep-1",
+                        "card_id": "99999999-9999-4999-8999-999999999999",
+                        "card_key": "CARD-001",
+                        "title": "Setup",
+                        "status_group": "DONE",
+                    }
+                ],
+                "attachments_meta": [
+                    {
+                        "id": ATTACH_ID,
+                        "file_name": "spec.pdf",
+                        "file_size": 1234,
+                        "mime_type": "application/pdf",
+                        "uploaded_by_name": "Alice",
+                        "created_at": "2026-12-02T00:00:00.000Z",
+                    }
+                ],
+                "git_activities": [
+                    {
+                        "id": "git-1",
+                        "repository": "NEXORA-UIT/be",
+                        "kind": "pull_request",
+                        "identifier": "12",
+                        "title": "Fix auth",
+                        "author": "alice",
+                        "branch": "feat/auth",
+                        "state": "open",
+                        "url": "https://github.com/NEXORA-UIT/be/pull/12",
+                        "timestamp": "2026-12-03T00:00:00.000Z",
+                    }
+                ],
             },
         )
 
@@ -80,7 +123,9 @@ def test_get_card_details_parses_all_sections_and_enforces_scope() -> None:
 
 def test_get_card_details_rejects_mismatched_board_scope_and_invalid_uuid() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"board_id": OTHER_BOARD_ID, "id": CARD_ID, "title": "x"})
+        return httpx.Response(
+            200, json={"board_id": OTHER_BOARD_ID, "id": CARD_ID, "title": "x"}
+        )
 
     provider = _board_provider(handler)
     with pytest.raises(ValueError, match="UUID"):
@@ -96,17 +141,75 @@ def test_comments_activity_playbook_labels_and_date_search() -> None:
         seen_requests.append(request)
         p = request.url.path
         if p.endswith("/comments"):
-            return httpx.Response(200, json={"board_id": BOARD_ID, "card_id": CARD_ID, "comments": [{"id": "c-1", "content": "Hello", "author_id": "u-1", "author_name": "Bob", "metadata": None, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"}], "total_count": 1, "has_more": False})
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": BOARD_ID,
+                    "card_id": CARD_ID,
+                    "comments": [
+                        {
+                            "id": "c-1",
+                            "content": "Hello",
+                            "author_id": "u-1",
+                            "author_name": "Bob",
+                            "metadata": None,
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "updated_at": "2026-12-01T00:00:00Z",
+                        }
+                    ],
+                    "total_count": 1,
+                    "has_more": False,
+                },
+            )
         if p.endswith("/activity"):
-            return httpx.Response(200, json={"board_id": BOARD_ID, "card_id": CARD_ID, "items": [{"id": "a-1", "action": "CARD_MOVED", "actor_id": "u-1", "actor_name": "Bob", "details": {"from": "Todo"}, "created_at": "2026-12-01T01:00:00Z"}], "total_count": 1, "has_more": False})
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": BOARD_ID,
+                    "card_id": CARD_ID,
+                    "items": [
+                        {
+                            "id": "a-1",
+                            "action": "CARD_MOVED",
+                            "actor_id": "u-1",
+                            "actor_name": "Bob",
+                            "details": {"from": "Todo"},
+                            "created_at": "2026-12-01T01:00:00Z",
+                        }
+                    ],
+                    "total_count": 1,
+                    "has_more": False,
+                },
+            )
         if p.endswith("/playbook"):
-            return httpx.Response(200, json={"board_id": BOARD_ID, "playbook_template": "SCRUM", "playbook_markdown": "# Rules"})
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": BOARD_ID,
+                    "playbook_template": "SCRUM",
+                    "playbook_markdown": "# Rules",
+                },
+            )
         if p.endswith("/labels"):
-            return httpx.Response(200, json={"board_id": BOARD_ID, "labels": [{"id": "l-1", "name": "Bug", "color": "#f00"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": BOARD_ID,
+                    "labels": [{"id": "l-1", "name": "Bug", "color": "#f00"}],
+                },
+            )
         if p.endswith("/cards/search"):
             assert request.url.params["due_from"] == "2026-12-01"
             assert request.url.params["due_to"] == "2026-12-31"
-            return httpx.Response(200, json={"board_id": BOARD_ID, "cards": [], "total_count": 0, "has_more": False})
+            return httpx.Response(
+                200,
+                json={
+                    "board_id": BOARD_ID,
+                    "cards": [],
+                    "total_count": 0,
+                    "has_more": False,
+                },
+            )
         raise AssertionError(f"Unexpected path {p}")
 
     provider = _board_provider(handler)
@@ -114,7 +217,9 @@ def test_comments_activity_playbook_labels_and_date_search() -> None:
     activity = provider.get_card_activity(BOARD_ID, CARD_ID, limit=10)
     playbook = provider.get_board_playbook(BOARD_ID)
     labels = provider.get_board_labels(BOARD_ID)
-    search_res = provider.search_board_cards(BOARD_ID, due_from="2026-12-01", due_to="2026-12-31")
+    search_res = provider.search_board_cards(
+        BOARD_ID, due_from="2026-12-01", due_to="2026-12-31"
+    )
 
     assert comments.comments[0].author_name == "Bob"
     assert activity.items[0].action == "CARD_MOVED"
@@ -136,7 +241,9 @@ def test_read_card_attachment_bytes_streams_and_enforces_max_bytes() -> None:
             content=b"hello world",
         )
 
-    res = _board_provider(ok_handler).read_card_attachment_bytes(BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100)
+    res = _board_provider(ok_handler).read_card_attachment_bytes(
+        BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100
+    )
     assert res.content_bytes == b"hello world"
     assert res.file_name == "notes.txt"
 
@@ -144,7 +251,9 @@ def test_read_card_attachment_bytes_streams_and_enforces_max_bytes() -> None:
         return httpx.Response(200, headers={"Content-Length": "500"}, content=b"small")
 
     with pytest.raises(ValueError, match="limit"):
-        _board_provider(cl_too_big_handler).read_card_attachment_bytes(BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100)
+        _board_provider(cl_too_big_handler).read_card_attachment_bytes(
+            BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100
+        )
 
     class ChunkedStream(httpx.SyncByteStream):
         def __iter__(self):
@@ -152,18 +261,27 @@ def test_read_card_attachment_bytes_streams_and_enforces_max_bytes() -> None:
             yield b"b" * 60
 
     def chunked_too_big_handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"Content-Type": "text/plain"}, stream=ChunkedStream())
+        return httpx.Response(
+            200, headers={"Content-Type": "text/plain"}, stream=ChunkedStream()
+        )
 
     with pytest.raises(ValueError, match="limit"):
-        _board_provider(chunked_too_big_handler).read_card_attachment_bytes(BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100)
+        _board_provider(chunked_too_big_handler).read_card_attachment_bytes(
+            BOARD_ID, CARD_ID, ATTACH_ID, max_bytes=100
+        )
 
     with pytest.raises(ValueError, match="UUID"):
-        _board_provider(ok_handler).read_card_attachment_bytes(BOARD_ID, CARD_ID, "bad-id")
+        _board_provider(ok_handler).read_card_attachment_bytes(
+            BOARD_ID, CARD_ID, "bad-id"
+        )
 
 
 def test_github_get_pull_diff_parses_and_validates() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == f"/api/v1/internal/boards/{BOARD_ID}/github/pulls/42/diff"
+        assert (
+            request.url.path
+            == f"/api/v1/internal/boards/{BOARD_ID}/github/pulls/42/diff"
+        )
         assert request.url.params["repo"] == "NEXORA-UIT/be"
         return httpx.Response(
             200,
@@ -194,3 +312,66 @@ def test_github_get_pull_diff_parses_and_validates() -> None:
 
     with pytest.raises(EvidenceScopeError):
         _github_provider(mismatch_handler).get_pull_diff(BOARD_ID, 42)
+
+
+def test_read_card_attachment_ext_check_before_stream_and_sanitizes_name() -> None:
+    iterated = False
+
+    class GuardedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal iterated
+            iterated = True
+            yield b"\x89PNG"
+
+    def png_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "image/png",
+                "Content-Disposition": 'attachment; filename="../../photo.png"',
+            },
+            stream=GuardedStream(),
+        )
+
+    with pytest.raises(ValueError, match="Unsupported"):
+        _board_provider(png_handler).read_card_attachment_bytes(
+            BOARD_ID,
+            CARD_ID,
+            ATTACH_ID,
+            allowed_extensions=frozenset(
+                {".pdf", ".docx", ".txt", ".md", ".csv", ".json"}
+            ),
+        )
+    assert iterated is False
+
+    def dirty_name_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "text/plain",
+                "Content-Disposition": 'attachment; filename="../../notes.txt%00"',
+            },
+            content=b"ok",
+        )
+
+    res = _board_provider(dirty_name_handler).read_card_attachment_bytes(
+        BOARD_ID, CARD_ID, ATTACH_ID
+    )
+    assert res.file_name == "notes.txt"
+    assert "/" not in res.file_name
+    assert "\x00" not in res.file_name
+
+    def no_cd_pdf_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/pdf"},
+            content=b"%PDF-1.4",
+        )
+
+    pdf_res = _board_provider(no_cd_pdf_handler).read_card_attachment_bytes(
+        BOARD_ID,
+        CARD_ID,
+        ATTACH_ID,
+        allowed_extensions=frozenset({".pdf", ".docx", ".txt", ".md", ".csv", ".json"}),
+    )
+    assert pdf_res.file_name.endswith(".pdf")

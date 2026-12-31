@@ -27,11 +27,15 @@ from src.ingestion.exceptions import TikaConnectionError, TikaExtractionError
         ("config.json", ".json"),
     ],
 )
-def test_validate_attachment_extension_allows_safe_text_types(name: str, expected: str) -> None:
+def test_validate_attachment_extension_allows_safe_text_types(
+    name: str, expected: str
+) -> None:
     assert validate_attachment_extension(name) == expected
 
 
-@pytest.mark.parametrize("name", ["photo.png", "icon.svg", "archive.zip", "page.html", "run.exe", "noext"])
+@pytest.mark.parametrize(
+    "name", ["photo.png", "icon.svg", "archive.zip", "page.html", "run.exe", "noext"]
+)
 def test_validate_attachment_extension_rejects_disallowed_types(name: str) -> None:
     with pytest.raises(ValueError, match="Unsupported"):
         validate_attachment_extension(name)
@@ -80,7 +84,9 @@ def test_extract_pdf_uses_tika_and_cleans_up_temp_file() -> None:
     assert seen_paths and not seen_paths[0].exists()
 
 
-@pytest.mark.parametrize("err", [TikaConnectionError("down"), TikaExtractionError("bad")])
+@pytest.mark.parametrize(
+    "err", [TikaConnectionError("down"), TikaExtractionError("bad")]
+)
 def test_extract_docx_falls_back_to_python_when_tika_fails(monkeypatch, err) -> None:
     class FailingTika:
         def extract_validated_file(self, validated):
@@ -104,7 +110,10 @@ def test_extract_docx_falls_back_to_python_when_tika_fails(monkeypatch, err) -> 
     )
 
     text, truncated = extract_attachment_text(
-        b"PK\x03\x04fake", "brief.docx", "application/octet-stream", tika_client=FailingTika()
+        b"PK\x03\x04fake",
+        "brief.docx",
+        "application/octet-stream",
+        tika_client=FailingTika(),
     )
     assert text == "Fallback DOCX content"
     assert truncated is False
@@ -112,3 +121,22 @@ def test_extract_docx_falls_back_to_python_when_tika_fails(monkeypatch, err) -> 
     assert called["args"][2] == (
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
+
+
+def test_redact_secrets_is_linear_time_on_unmatched_private_key_markers() -> None:
+    import time
+
+    from src.agent.github_tools import redact_secrets
+
+    crafted = "-----BEGIN RSA PRIVATE KEY-----\n" * 2000
+    started = time.perf_counter()
+    redacted = redact_secrets(crafted)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.2, f"redact_secrets took {elapsed:.3f}s (possible ReDoS)"
+    assert "BEGIN RSA PRIVATE KEY" not in redacted
+    assert "[REDACTED_SECRET]" in redacted
+
+    closed = (
+        "prefix -----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY----- suffix"
+    )
+    assert redact_secrets(closed) == "prefix [REDACTED_SECRET] suffix"

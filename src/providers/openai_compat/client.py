@@ -339,51 +339,51 @@ class OpenAiCompatibleLlmProvider:
                 json=payload,
                 timeout=timeout_seconds,
             ) as resp:
-                    if resp.status_code >= 400:
-                        raise LlmHttpError(resp.status_code)
-                    async for raw_line in resp.aiter_lines():
-                        line = raw_line.strip()
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        chunk = json.loads(data_str)
-                        if not isinstance(chunk, dict):
+                if resp.status_code >= 400:
+                    raise LlmHttpError(resp.status_code)
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    chunk = json.loads(data_str)
+                    if not isinstance(chunk, dict):
+                        raise LlmProtocolError()
+                    if "error" in chunk and chunk["error"] is not None:
+                        raise _map_stream_error(chunk["error"])
+                    chunk_usage = _extract_openai_usage(chunk.get("usage"))
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    content_piece = delta.get("content")
+                    if isinstance(content_piece, str) and content_piece:
+                        texts.append(content_piece)
+                        if on_delta is not None:
+                            on_delta(content_piece)
+                    for tc_delta in delta.get("tool_calls") or []:
+                        if not isinstance(tc_delta, dict):
                             raise LlmProtocolError()
-                        if "error" in chunk and chunk["error"] is not None:
-                            raise _map_stream_error(chunk["error"])
-                        chunk_usage = _extract_openai_usage(chunk.get("usage"))
-                        if chunk_usage is not None:
-                            usage = chunk_usage
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        if choice.get("finish_reason") is not None:
-                            finish_reason = choice["finish_reason"]
-                        delta = choice.get("delta") or {}
-                        content_piece = delta.get("content")
-                        if isinstance(content_piece, str) and content_piece:
-                            texts.append(content_piece)
-                            if on_delta is not None:
-                                on_delta(content_piece)
-                        for tc_delta in delta.get("tool_calls") or []:
-                            if not isinstance(tc_delta, dict):
-                                raise LlmProtocolError()
-                            raw_idx = tc_delta.get("index")
-                            if type(raw_idx) is not int or raw_idx < 0:
-                                raise LlmProtocolError()
-                            buf = tool_call_buffers.setdefault(
-                                raw_idx, {"id": "", "name": "", "arguments": ""}
-                            )
-                            if tc_delta.get("id"):
-                                buf["id"] = str(tc_delta["id"])
-                            fn_delta = tc_delta.get("function") or {}
-                            if fn_delta.get("name"):
-                                buf["name"] += str(fn_delta["name"])
-                            if fn_delta.get("arguments"):
-                                buf["arguments"] += str(fn_delta["arguments"])
+                        raw_idx = tc_delta.get("index")
+                        if type(raw_idx) is not int or raw_idx < 0:
+                            raise LlmProtocolError()
+                        buf = tool_call_buffers.setdefault(
+                            raw_idx, {"id": "", "name": "", "arguments": ""}
+                        )
+                        if tc_delta.get("id"):
+                            buf["id"] = str(tc_delta["id"])
+                        fn_delta = tc_delta.get("function") or {}
+                        if fn_delta.get("name"):
+                            buf["name"] += str(fn_delta["name"])
+                        if fn_delta.get("arguments"):
+                            buf["arguments"] += str(fn_delta["arguments"])
         except (LlmHttpError, LlmProtocolError, ModelIncompleteError):
             raise
         except httpx.TimeoutException:

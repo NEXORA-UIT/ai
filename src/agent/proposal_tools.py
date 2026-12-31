@@ -788,12 +788,16 @@ def build_proposed_action(
         )
         assert content is not None
         rationale = _clean_text(
-            payload.get("rationale"), field_name="rationale", max_len=MAX_RATIONALE_CHARS
+            payload.get("rationale"),
+            field_name="rationale",
+            max_len=MAX_RATIONALE_CHARS,
         )
         note_payload: dict[str, object] = {"content": content}
         if rationale is not None:
             note_payload["rationale"] = rationale
-        return ProposedAction(client_proposal_id, action_type, summary, note_payload, ())
+        return ProposedAction(
+            client_proposal_id, action_type, summary, note_payload, ()
+        )
 
     card_id = _clean_text(
         payload.get("cardId"), field_name="cardId", max_len=128, required=True
@@ -822,10 +826,14 @@ def build_proposed_action(
                 res_payload["description"] = None
                 has_change = True
             else:
-                if not isinstance(raw_desc, str) or len(raw_desc) > MAX_UPDATE_DESCRIPTION_CHARS:
+                if (
+                    not isinstance(raw_desc, str)
+                    or len(raw_desc) > MAX_UPDATE_DESCRIPTION_CHARS
+                ):
                     raise ProposalValidationError(
                         "invalid_proposal",
-                        f"description must be a string up to {MAX_UPDATE_DESCRIPTION_CHARS} characters or null.",
+                        "description must be a string up to "
+                        f"{MAX_UPDATE_DESCRIPTION_CHARS} characters or null.",
                     )
                 res_payload["description"] = redact_secrets(raw_desc)
                 has_change = True
@@ -862,7 +870,8 @@ def build_proposed_action(
         if not card.updated_at:
             raise ProposalValidationError(
                 "missing_card_version",
-                "A fresh card updatedAt version is required for UPDATE_CARD; call get_card_details first.",
+                "A fresh card updatedAt version is required for UPDATE_CARD; "
+                "call get_card_details first.",
             )
         res_payload["expectedUpdatedAt"] = card.updated_at
         if rationale is not None:
@@ -895,7 +904,8 @@ def build_proposed_action(
         if not card.updated_at:
             raise ProposalValidationError(
                 "missing_card_version",
-                "A fresh card updatedAt version is required for ARCHIVE_CARD; call get_card_details first.",
+                "A fresh card updatedAt version is required for ARCHIVE_CARD; "
+                "call get_card_details first.",
             )
         res_payload = {
             "cardId": card.id,

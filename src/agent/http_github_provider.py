@@ -301,7 +301,11 @@ class HttpGitHubDataProvider(GitHubDataProvider):
         *,
         repo: str | None = None,
     ) -> GitHubPullDiff:
-        if type(pull_number) is not int or pull_number < 1 or pull_number > 2_147_483_647:
+        if (
+            type(pull_number) is not int
+            or pull_number < 1
+            or pull_number > 2_147_483_647
+        ):
             raise GitHubToolError(
                 "invalid_arguments", "pull_number must be a positive integer."
             )

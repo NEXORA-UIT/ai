@@ -347,7 +347,7 @@ def test_chat_with_agent_github_active_registers_tools_and_uses_github_profile(
         "github_get_recent_activity",
     }
     lim = captured_limits[0]
-    assert (lim.max_model_calls, lim.max_tool_calls, lim.max_seconds) == (8, 6, 60.0)
+    assert (lim.max_model_calls, lim.max_tool_calls, lim.max_seconds) == (10, 8, 60.0)
     assert lim.max_context_chars == 24_000
 
     # Also verify create_llm_session receives low / 45.0 when model is not injected.

@@ -64,9 +64,7 @@ def chat(retriever, provider, calls, answer, *, limits=None):
             if index < len(calls):
                 name, arguments = calls[index]
                 return ModelReply(
-                    tool_calls=(
-                        ToolCall(f"call-{index}", name, json.dumps(arguments)),
-                    )
+                    tool_calls=(ToolCall(f"call-{index}", name, json.dumps(arguments)),)
                 )
             return ModelReply(text=answer)
 

@@ -1,4 +1,4 @@
-"""Tests for Task 6: tool wiring, embedder Condition coordination, BYOK fallback, meta-questions."""
+"""Tests for Task 6: tool wiring, embedder Condition, BYOK fallback, meta."""
 
 from __future__ import annotations
 
@@ -122,7 +122,14 @@ class _RichBoardProvider:
     def get_board_playbook(self, board_id: str):
         return BoardPlaybook(board_id, "KANBAN", "# Playbook")
 
-    def read_card_attachment_bytes(self, board_id: str, card_id: str, attachment_id: str, *, max_bytes=5 * 1024 * 1024):
+    def read_card_attachment_bytes(
+        self,
+        board_id: str,
+        card_id: str,
+        attachment_id: str,
+        *,
+        max_bytes=5 * 1024 * 1024,
+    ):
         return CardAttachmentContent("photo.png", "image/png", b"\x89PNG")
 
 
@@ -133,7 +140,9 @@ class _DiffGitHubProvider:
     def get_repo_tree(self, board_id: str, repo: str, *, path: str = ""):
         raise NotImplementedError
 
-    def read_repo_file(self, board_id: str, repo: str, path: str, *, start_line=None, end_line=None):
+    def read_repo_file(
+        self, board_id: str, repo: str, path: str, *, start_line=None, end_line=None
+    ):
         raise NotImplementedError
 
     def get_recent_activity(self, board_id: str, *, repo=None, limit=20):
@@ -168,7 +177,9 @@ def test_concurrent_propose_calls_wait_on_condition_and_reuse_vectors() -> None:
                 started_first.set()
                 release_first.wait(timeout=3.0)
             return [
-                [1.0, 0.0] if "alpha" in t.lower() or "clone" in t.lower() else [0.0, 1.0]
+                [1.0, 0.0]
+                if "alpha" in t.lower() or "clone" in t.lower()
+                else [0.0, 1.0]
                 for t in texts
             ]
 
@@ -206,10 +217,9 @@ def test_concurrent_propose_calls_wait_on_condition_and_reuse_vectors() -> None:
 
     assert len(results) == 2
     assert all(res.proposed_actions for res in results)
-    # Both proposals received duplicateWarning derived from semantic vectors (second did NOT drop dedup!).
+    # Both proposals received duplicateWarning from semantic vectors (no dropped dedup).
     warnings = [
-        res.proposed_actions[0].payload_json.get("duplicateWarning")
-        for res in results
+        res.proposed_actions[0].payload_json.get("duplicateWarning") for res in results
     ]
     assert all(isinstance(w, str) and "Possible duplicate" in w for w in warnings)
 
@@ -219,7 +229,9 @@ def test_byok_skips_lazy_embedder_when_gemini_key_unset(monkeypatch) -> None:
     monkeypatch.setattr(
         "src.agent.service._LazyProposalEmbedder.embed_texts",
         lambda *a, **kw: (_ for _ in ()).throw(
-            AssertionError("_LazyProposalEmbedder should not run without GEMINI_API_KEY")
+            AssertionError(
+                "_LazyProposalEmbedder should not run without GEMINI_API_KEY"
+            )
         ),
     )
 
@@ -280,7 +292,9 @@ def test_new_read_tools_wired_with_labels_attachment_guard_and_pr_diff() -> None
     pm_summary = pm_reg.execute("get_board_summary", "{}", ctx, lim)
     assert LABEL_ID in pm_summary.content
 
-    pm_detail = pm_reg.execute("get_card_details", json.dumps({"card_id": CARD_ID}), ctx, lim)
+    pm_detail = pm_reg.execute(
+        "get_card_details", json.dumps({"card_id": CARD_ID}), ctx, lim
+    )
     assert pm_detail.card_formatter is not None
     assert LABEL_ID in pm_detail.card_formatter(["[C1]"])
     assert pm_detail.evidence_cards[0].id == CARD_ID
@@ -313,6 +327,119 @@ def test_meta_questions_are_not_short_circuited_as_casual_greetings() -> None:
     assert _is_casual_greeting("xin chào") is True
     assert _is_casual_greeting("hello!") is True
     assert _is_casual_greeting("hi, bạn vừa đề xuất gì?") is False
-    assert _is_casual_greeting("chào bạn, tóm tắt lại cuộc trò chuyện trước đó") is False
+    assert (
+        _is_casual_greeting("chào bạn, tóm tắt lại cuộc trò chuyện trước đó") is False
+    )
     assert _is_casual_greeting("hello, what were my previous questions?") is False
     assert _is_casual_greeting("chào, câu hỏi trước của tôi là gì?") is False
+
+
+def test_update_card_preserves_get_card_details_occ_version() -> None:
+    from dataclasses import replace
+
+    class _RaceBoardProvider(_RichBoardProvider):
+        def __init__(self, search_updated_at: str | None) -> None:
+            super().__init__()
+            self._search_updated_at = search_updated_at
+
+        def get_card_details(self, board_id: str, card_id: str) -> CardDetail:
+            return replace(
+                super().get_card_details(board_id, card_id),
+                updated_at="2026-12-30T09:00:00.000Z",
+            )
+
+        def search_board_cards(self, board_id: str, **kwargs) -> CardSearchResult:
+            self.search_calls += 1
+            return CardSearchResult(
+                cards=(
+                    CardSummary(
+                        CARD_ID,
+                        "Existing card alpha",
+                        "MEDIUM",
+                        "TODO",
+                        "Todo",
+                        updated_at=self._search_updated_at,
+                    ),
+                ),
+                total_count=1,
+                has_more=False,
+            )
+
+    ctx = RequestContext(request_id="req-occ", board_id=BOARD_ID)
+    lim = Limits(max_model_calls=12, max_tool_calls=10)
+    for newer_or_none in ("2026-12-30T11:00:00.000Z", None):
+        provider = _RaceBoardProvider(newer_or_none)
+        reg = build_default_tool_registry(
+            retriever=MagicMock(), board_provider=provider, user_role="PM"
+        )
+        detail_res = reg.execute(
+            "get_card_details", json.dumps({"card_id": CARD_ID}), ctx, lim
+        )
+        assert detail_res.evidence_cards
+        res = reg.execute(
+            "propose_board_action",
+            json.dumps(
+                {
+                    "actionType": "UPDATE_CARD",
+                    "summary": "Replace labels",
+                    "payload": {"cardId": CARD_ID, "labelIds": [LABEL_ID]},
+                }
+            ),
+            ctx,
+            lim,
+        )
+        assert res.proposed_actions
+        assert res.proposed_actions[0].payload_json["expectedUpdatedAt"] == (
+            "2026-12-30T09:00:00.000Z"
+        )
+        assert provider.search_calls == 0
+
+
+def test_read_card_attachment_propagates_evidence_scope_error() -> None:
+    import pytest
+
+    from src.agent.tools import EvidenceScopeError
+
+    class _ForeignAttachmentProvider(_RichBoardProvider):
+        def read_card_attachment_bytes(self, *args, **kwargs):
+            raise EvidenceScopeError("evidence_scope_error")
+
+    reg = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=_ForeignAttachmentProvider(),
+        user_role="PM",
+    )
+    ctx = RequestContext(request_id="req-scope", board_id=BOARD_ID)
+    lim = Limits(max_model_calls=12, max_tool_calls=10)
+    with pytest.raises(EvidenceScopeError):
+        reg.execute(
+            "read_card_attachment",
+            json.dumps({"card_id": CARD_ID, "attachment_id": ATTACH_ID}),
+            ctx,
+            lim,
+        )
+
+
+def test_meta_question_with_history_answers_without_tool_required() -> None:
+    from src.agent.runner import Message
+
+    class _HistoryOnlyModel:
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            return ModelReply(text="You asked about Sprint 1 progress earlier.")
+
+    reg = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=_RichBoardProvider(),
+        user_role="PM",
+    )
+    res = chat_with_agent(
+        "hello, what were my previous questions?",
+        BOARD_ID,
+        model=_HistoryOnlyModel(),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        history=(Message("user", "What is Sprint 1 progress?"),),
+        user_role="PM",
+    )
+    assert res.status == "answered"
+    assert "Sprint 1" in (res.answer or "")

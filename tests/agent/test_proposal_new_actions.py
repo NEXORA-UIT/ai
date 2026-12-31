@@ -8,8 +8,8 @@ import pytest
 
 from src.agent.models import CardSummary
 from src.agent.proposal_tools import (
-    ProposalValidationError,
     VALID_ACTION_TYPES,
+    ProposalValidationError,
     build_proposed_action,
     proposal_tool_schema,
 )
@@ -38,7 +38,12 @@ def test_schema_lists_all_11_actions_and_warns_label_ids_replace_all() -> None:
     enum_vals = schema["parameters"]["properties"]["actionType"]["enum"]
     assert len(VALID_ACTION_TYPES) == 11
     assert set(enum_vals) == set(VALID_ACTION_TYPES)
-    for name in ("UPDATE_CARD", "ADD_CARD_COMMENT", "CREATE_QUICK_NOTE", "ARCHIVE_CARD"):
+    for name in (
+        "UPDATE_CARD",
+        "ADD_CARD_COMMENT",
+        "CREATE_QUICK_NOTE",
+        "ARCHIVE_CARD",
+    ):
         assert name in enum_vals
     desc = schema["parameters"]["properties"]["payload"]["description"]
     assert "replaces ALL" in desc or "replace ALL" in desc
@@ -79,7 +84,13 @@ def test_update_card_emits_occ_version_and_validates_fields() -> None:
     # No change fields
     with pytest.raises(ProposalValidationError):
         build_proposed_action(
-            json.dumps({"actionType": "UPDATE_CARD", "summary": "noop", "payload": {"cardId": CARD_ID}}),
+            json.dumps(
+                {
+                    "actionType": "UPDATE_CARD",
+                    "summary": "noop",
+                    "payload": {"cardId": CARD_ID},
+                }
+            ),
             proposal_index=1,
             board_lists=(),
             existing_cards=(_card(),),
@@ -111,7 +122,13 @@ def test_update_card_emits_occ_version_and_validates_fields() -> None:
     ):
         with pytest.raises(ProposalValidationError):
             build_proposed_action(
-                json.dumps({"actionType": "UPDATE_CARD", "summary": "bad", "payload": bad_payload}),
+                json.dumps(
+                    {
+                        "actionType": "UPDATE_CARD",
+                        "summary": "bad",
+                        "payload": bad_payload,
+                    }
+                ),
                 proposal_index=1,
                 board_lists=(),
                 existing_cards=(_card(),),
@@ -156,12 +173,20 @@ def test_add_card_comment_and_create_quick_note_and_archive_card() -> None:
         members=(),
     )
     assert note.action_type == "CREATE_QUICK_NOTE"
-    assert "AIzaSyDummySecretValue123456789012345" not in str(note.payload_json["content"])
+    assert "AIzaSyDummySecretValue123456789012345" not in str(
+        note.payload_json["content"]
+    )
     assert note.target_snapshots_json == ()
 
     with pytest.raises(ProposalValidationError):
         build_proposed_action(
-            json.dumps({"actionType": "CREATE_QUICK_NOTE", "summary": "empty", "payload": {"content": "   "}}),
+            json.dumps(
+                {
+                    "actionType": "CREATE_QUICK_NOTE",
+                    "summary": "empty",
+                    "payload": {"content": "   "},
+                }
+            ),
             proposal_index=3,
             board_lists=(),
             existing_cards=(),
@@ -170,7 +195,13 @@ def test_add_card_comment_and_create_quick_note_and_archive_card() -> None:
 
     with pytest.raises(ProposalValidationError):
         build_proposed_action(
-            json.dumps({"actionType": "ADD_CARD_COMMENT", "summary": "big", "payload": {"cardId": CARD_ID, "content": "a" * 10_001}}),
+            json.dumps(
+                {
+                    "actionType": "ADD_CARD_COMMENT",
+                    "summary": "big",
+                    "payload": {"cardId": CARD_ID, "content": "a" * 10_001},
+                }
+            ),
             proposal_index=3,
             board_lists=(),
             existing_cards=(_card(),),
@@ -179,7 +210,13 @@ def test_add_card_comment_and_create_quick_note_and_archive_card() -> None:
 
     with pytest.raises(ProposalValidationError):
         build_proposed_action(
-            json.dumps({"actionType": "CREATE_QUICK_NOTE", "summary": "big", "payload": {"content": "a" * 20_001}}),
+            json.dumps(
+                {
+                    "actionType": "CREATE_QUICK_NOTE",
+                    "summary": "big",
+                    "payload": {"content": "a" * 20_001},
+                }
+            ),
             proposal_index=3,
             board_lists=(),
             existing_cards=(),
@@ -207,7 +244,13 @@ def test_add_card_comment_and_create_quick_note_and_archive_card() -> None:
 
     with pytest.raises(ProposalValidationError) as exc_info:
         build_proposed_action(
-            json.dumps({"actionType": "ARCHIVE_CARD", "summary": "archive", "payload": {"cardId": CARD_ID}}),
+            json.dumps(
+                {
+                    "actionType": "ARCHIVE_CARD",
+                    "summary": "archive",
+                    "payload": {"cardId": CARD_ID},
+                }
+            ),
             proposal_index=4,
             board_lists=(),
             existing_cards=(_card(updated_at=None),),

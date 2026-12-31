@@ -12,6 +12,12 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+from src.agent.attachment_tools import (
+    ALLOWED_ATTACHMENT_EXTENSIONS,
+    MAX_ATTACHMENT_BYTES,
+    extract_attachment_text,
+    validate_attachment_extension,
+)
 from src.agent.board_context_provider import (
     BoardContextProvider,
     BoardContextToolError,
@@ -55,11 +61,6 @@ from src.agent.board_tools import (
     validate_search_cards_args,
     validate_summary_args,
     validate_upcoming_deadlines_args,
-)
-from src.agent.attachment_tools import (
-    MAX_ATTACHMENT_BYTES,
-    extract_attachment_text,
-    validate_attachment_extension,
 )
 from src.agent.github_provider import (
     GitHubDataProvider,
@@ -199,6 +200,7 @@ def build_default_tool_registry(
     embed_cond = threading.Condition(state_lock)
     summary_cache: list[BoardSummary] = []
     cards_by_id: dict[str, CardSummary] = {}
+    detail_cards_by_id: dict[str, CardSummary] = {}
     cards_fetched = False  # a fetch was attempted (possibly truncated)
     embedder_disabled = False
     embedding_in_progress = False
@@ -220,9 +222,18 @@ def build_default_tool_registry(
         except Exception:
             return ()
 
-    def _record_cards(cards: Sequence[CardSummary]) -> None:
+    def _record_cards(
+        cards: Sequence[CardSummary], *, from_detail: bool = False
+    ) -> None:
         for card in cards:
-            cards_by_id[card.id] = card
+            if from_detail:
+                detail_cards_by_id[card.id] = card
+                cards_by_id[card.id] = card
+            elif card.id in detail_cards_by_id:
+                # Keep the OCC version the model inspected via get_card_details.
+                continue
+            else:
+                cards_by_id[card.id] = card
 
     def _handle_doc_search(
         ctx: RequestContext, args: str, lim: Limits
@@ -328,7 +339,7 @@ def build_default_tool_registry(
                     updated_at=detail.updated_at,
                 )
                 with state_lock:
-                    _record_cards((card_summary,))
+                    _record_cards((card_summary,), from_detail=True)
                 labels = _fetch_board_labels_for_role(ctx.board_id)
                 include_ids = user_role in _PROPOSAL_ROLES
                 return ToolExecutionResult(
@@ -463,16 +474,31 @@ def build_default_tool_registry(
             ) -> ToolExecutionResult:
                 parsed = validate_read_card_attachment_args(args)
                 try:
-                    att = read_att_fn(
-                        ctx.board_id,
-                        parsed["card_id"],
-                        parsed["attachment_id"],
-                        max_bytes=MAX_ATTACHMENT_BYTES,
-                    )
+                    sig_att = inspect.signature(read_att_fn)
+                    if "allowed_extensions" in sig_att.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig_att.parameters.values()
+                    ):
+                        att = read_att_fn(
+                            ctx.board_id,
+                            parsed["card_id"],
+                            parsed["attachment_id"],
+                            max_bytes=MAX_ATTACHMENT_BYTES,
+                            allowed_extensions=ALLOWED_ATTACHMENT_EXTENSIONS,
+                        )
+                    else:
+                        att = read_att_fn(
+                            ctx.board_id,
+                            parsed["card_id"],
+                            parsed["attachment_id"],
+                            max_bytes=MAX_ATTACHMENT_BYTES,
+                        )
                     validate_attachment_extension(att.file_name)
                     text, truncated = extract_attachment_text(
                         att.content_bytes, att.file_name, att.mime_type
                     )
+                except EvidenceScopeError:
+                    raise
                 except ValueError as exc:
                     return ToolExecutionResult(content=str(exc))
                 except Exception:
@@ -763,7 +789,21 @@ def build_default_tool_registry(
                 need_summary = (
                     _payload_requests_list(action_type, payload) and not summary_cache
                 )
-                need_cards = (action_type != "CREATE_QUICK_NOTE") and not cards_fetched
+                target_card_id = (
+                    payload.get("cardId")
+                    if isinstance(payload.get("cardId"), str)
+                    else None
+                )
+                has_detail_snapshot = bool(
+                    action_type in ("UPDATE_CARD", "ARCHIVE_CARD", "ADD_CARD_COMMENT")
+                    and target_card_id
+                    and target_card_id in detail_cards_by_id
+                )
+                need_cards = (
+                    action_type != "CREATE_QUICK_NOTE"
+                    and not has_detail_snapshot
+                    and not cards_fetched
+                )
                 need_members = (
                     _payload_requests_assignees(action_type, payload)
                     and not members_cache
@@ -852,7 +892,7 @@ def build_default_tool_registry(
                     )
 
             # Pre-embed OUTSIDE state_lock; coordinate concurrent calls via Condition
-            # so a second call waits for cached vectors instead of silently skipping dedup.
+            # so a second call waits for cached vectors instead of skipping dedup.
             texts: list[str] = []
             if proposal_embedder is not None and action_type != "CREATE_QUICK_NOTE":
                 wait_deadline = time.monotonic() + PROPOSAL_EMBED_DEADLINE_SECONDS
@@ -1435,9 +1475,7 @@ def chat_with_agent(
                     llm_config
                 )
                 budget_seconds = (
-                    55.0
-                    if (has_proposal_tools or has_extended_profile)
-                    else 30.0
+                    55.0 if (has_proposal_tools or has_extended_profile) else 30.0
                 )
                 owned_llm_session = create_llm_session(
                     clock=clock,

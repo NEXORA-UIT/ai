@@ -322,7 +322,9 @@ def test_exports_real_token_usage_attributes_when_present() -> None:
 
     attrs_with = {
         a["key"]: a["value"]
-        for a in json.loads(captured[0].content)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+        for a in json.loads(captured[0].content)["resourceSpans"][0]["scopeSpans"][0][
+            "spans"
+        ][0]["attributes"]
     }
     assert attrs_with["gen_ai.usage.input_tokens"]["intValue"] == "120"
     assert attrs_with["gen_ai.usage.output_tokens"]["intValue"] == "45"
@@ -332,7 +334,9 @@ def test_exports_real_token_usage_attributes_when_present() -> None:
 
     attrs_without = {
         a["key"]: a["value"]
-        for a in json.loads(captured[1].content)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+        for a in json.loads(captured[1].content)["resourceSpans"][0]["scopeSpans"][0][
+            "spans"
+        ][0]["attributes"]
     }
     assert "gen_ai.usage.input_tokens" not in attrs_without
     assert "gen_ai.usage.output_tokens" not in attrs_without

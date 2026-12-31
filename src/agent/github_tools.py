@@ -130,17 +130,65 @@ def build_repo_overview_url(
         candidate = base
     return sanitize_github_url(candidate)
 
+
 _SECRET_PATTERNS = (
-    re.compile(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-        re.DOTALL,
-    ),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{10,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{10,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
     re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
 )
+_PK_BEGIN_PREFIX = "-----BEGIN "
+_PK_SUFFIX = "PRIVATE KEY-----"
+_PK_END_PREFIX = "-----END "
+
+
+def _redact_private_keys(text: str) -> str:
+    """Linear-time redaction for PEM private-key blocks (closed or unclosed)."""
+    if _PK_SUFFIX not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        begin_idx = text.find(_PK_BEGIN_PREFIX, pos)
+        if begin_idx == -1:
+            out.append(text[pos:])
+            break
+        suffix_idx = text.find(_PK_SUFFIX, begin_idx + len(_PK_BEGIN_PREFIX))
+        if suffix_idx == -1 or "\n" in text[begin_idx:suffix_idx]:
+            if suffix_idx == -1:
+                out.append(text[pos:])
+                break
+            out.append(text[pos : begin_idx + len(_PK_BEGIN_PREFIX)])
+            pos = begin_idx + len(_PK_BEGIN_PREFIX)
+            continue
+        header_end = suffix_idx + len(_PK_SUFFIX)
+        out.append(text[pos:begin_idx])
+        out.append("[REDACTED_SECRET]")
+        # Search for matching END marker starting after header_end.
+        end_search = header_end
+        found_end = -1
+        while end_search < length:
+            end_idx = text.find(_PK_END_PREFIX, end_search)
+            if end_idx == -1:
+                break
+            # If another BEGIN marker appears before END, redact up to it so
+            # nested/unclosed BEGIN lines stay O(n).
+            next_begin = text.find(_PK_BEGIN_PREFIX, header_end, end_idx)
+            if next_begin != -1:
+                found_end = next_begin
+                break
+            end_suffix = text.find(_PK_SUFFIX, end_idx + len(_PK_END_PREFIX))
+            if end_suffix != -1 and "\n" not in text[end_idx:end_suffix]:
+                found_end = end_suffix + len(_PK_SUFFIX)
+                break
+            end_search = end_idx + len(_PK_END_PREFIX)
+        if found_end == -1:
+            # Unclosed BEGIN PRIVATE KEY block: redact until end of text.
+            break
+        pos = found_end
+    return "".join(out)
 
 
 @dataclass(frozen=True)
@@ -230,9 +278,9 @@ def resolve_allowed_repo(requested_repo: str | None, allowlist: tuple[str, ...])
 
 def redact_secrets(text: str) -> str:
     """Mask common credential and private-key patterns before sending to model."""
-    redacted = text
+    redacted = _redact_private_keys(text)
     for idx, pattern in enumerate(_SECRET_PATTERNS):
-        if idx == 5:
+        if idx == 4:
             redacted = pattern.sub(r"\1[REDACTED_SECRET]", redacted)
         else:
             redacted = pattern.sub("[REDACTED_SECRET]", redacted)
@@ -368,11 +416,7 @@ def github_pr_diff_tool_schema() -> dict[str, object]:
 def validate_pr_diff_args(arguments: str) -> dict[str, Any]:
     data = _parse_args_dict(arguments, {"pull_number", "repo"})
     pull_number = data.get("pull_number")
-    if (
-        type(pull_number) is not int
-        or pull_number < 1
-        or pull_number > 2_147_483_647
-    ):
+    if type(pull_number) is not int or pull_number < 1 or pull_number > 2_147_483_647:
         raise InvalidArguments("invalid_arguments")
     return {
         "pull_number": pull_number,

@@ -24,7 +24,9 @@ from src.providers.openai_compat.client import OpenAiCompatibleLlmProvider
         ("deepseek", "gpt-5", "max_tokens"),
     ],
 )
-def test_openai_compat_token_limit_key(provider: str, model: str, expected_key: str) -> None:
+def test_openai_compat_token_limit_key(
+    provider: str, model: str, expected_key: str
+) -> None:
     req = LlmRequest(
         kind="agent",
         messages=(Message(role="user", content="hi"),),
@@ -37,7 +39,11 @@ def test_openai_compat_token_limit_key(provider: str, model: str, expected_key: 
         transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})),
     )
     payload = client._build_payload(req, stream=False)
-    other_key = "max_tokens" if expected_key == "max_completion_tokens" else "max_completion_tokens"
+    other_key = (
+        "max_tokens"
+        if expected_key == "max_completion_tokens"
+        else "max_completion_tokens"
+    )
     assert expected_key in payload
     assert other_key not in payload
     assert json.dumps(payload)

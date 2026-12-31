@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import unquote
@@ -35,6 +36,15 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 _FILENAME_STAR_RE = re.compile(r"filename\*\s*=\s*UTF-8''([^;]+)", re.IGNORECASE)
 _FILENAME_RE = re.compile(r'filename\s*=\s*"?([^";]+)"?', re.IGNORECASE)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_EXT_BY_MIME: dict[str, str] = {
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/csv": ".csv",
+    "application/json": ".json",
+}
 
 
 def _validate_uuid(raw: str, label: str) -> str:
@@ -43,16 +53,28 @@ def _validate_uuid(raw: str, label: str) -> str:
     return str(UUID(raw.strip()))
 
 
-def _extract_filename(content_disposition: str | None, fallback: str) -> str:
-    if not content_disposition:
-        return fallback
-    match = _FILENAME_STAR_RE.search(content_disposition)
-    if match:
-        return unquote(match.group(1)).strip() or fallback
-    match = _FILENAME_RE.search(content_disposition)
-    if match:
-        return match.group(1).strip() or fallback
-    return fallback
+def _sanitize_filename(raw: str, fallback: str) -> str:
+    cleaned = _CTRL_CHARS_RE.sub("", unquote(raw)).replace("\\", "/")
+    base = Path(cleaned).name.strip()
+    return base if base and base not in (".", "..") else fallback
+
+
+def _extract_filename(
+    content_disposition: str | None, fallback: str, mime_type: str = ""
+) -> str:
+    extracted: str | None = None
+    if content_disposition:
+        match = _FILENAME_STAR_RE.search(content_disposition)
+        if match:
+            extracted = _sanitize_filename(match.group(1), fallback)
+        else:
+            match = _FILENAME_RE.search(content_disposition)
+            if match:
+                extracted = _sanitize_filename(match.group(1), fallback)
+    name = extracted or fallback
+    if not Path(name).suffix and mime_type in _EXT_BY_MIME:
+        return f"{name}{_EXT_BY_MIME[mime_type]}"
+    return name
 
 
 class HttpBoardDataProvider(BoardDataProvider):
@@ -127,7 +149,7 @@ class HttpBoardDataProvider(BoardDataProvider):
             raise RuntimeError(f"Backend internal API request failed: {exc}") from exc
 
         if response.status_code == 404:
-            raise ValueError(f"Board resource not found for board {board_id}")
+            raise ValueError(f"Board {board_id} not found or archived")
         if response.status_code in (401, 403):
             raise PermissionError("Internal service authentication failed")
         if not response.is_success:
@@ -447,6 +469,7 @@ class HttpBoardDataProvider(BoardDataProvider):
         attachment_id: str,
         *,
         max_bytes: int = DEFAULT_MAX_ATTACHMENT_BYTES,
+        allowed_extensions: frozenset[str] | None = None,
     ) -> CardAttachmentContent:
         safe_board_id = _validate_uuid(board_id, "board_id")
         safe_card_id = _validate_uuid(card_id, "card_id")
@@ -470,6 +493,26 @@ class HttpBoardDataProvider(BoardDataProvider):
                         f"Backend internal API error: {response.status_code}"
                     )
 
+                content_type = (
+                    (response.headers.get("Content-Type") or "application/octet-stream")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
+                file_name = _extract_filename(
+                    response.headers.get("Content-Disposition"),
+                    safe_attachment_id,
+                    mime_type=content_type,
+                )
+                if allowed_extensions is not None:
+                    ext = Path(file_name).suffix.lower()
+                    if ext not in allowed_extensions:
+                        allowed = ", ".join(sorted(allowed_extensions))
+                        raise ValueError(
+                            f"Unsupported attachment type '{ext or 'unknown'}'. "
+                            f"Allowed types: {allowed}."
+                        )
+
                 raw_cl = response.headers.get("Content-Length")
                 if raw_cl:
                     try:
@@ -491,13 +534,6 @@ class HttpBoardDataProvider(BoardDataProvider):
                         )
                     chunks.append(chunk)
 
-                content_type = (
-                    response.headers.get("Content-Type") or "application/octet-stream"
-                ).split(";", 1)[0].strip().lower()
-                file_name = _extract_filename(
-                    response.headers.get("Content-Disposition"),
-                    safe_attachment_id,
-                )
                 return CardAttachmentContent(
                     file_name=file_name,
                     mime_type=content_type or "application/octet-stream",

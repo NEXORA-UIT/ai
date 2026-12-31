@@ -1,1 +1,4 @@
-"""DeepSeek JSON adapter (offline evaluation / faithfulness judge only; runtime chat uses openai_compat)."""
+"""DeepSeek JSON adapter (offline eval / faithfulness judge only).
+
+Runtime chat uses openai_compat.
+"""

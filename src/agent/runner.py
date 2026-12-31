@@ -168,9 +168,7 @@ def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
 
 def _extract_citation_labels(text: str) -> list[str]:
     return [
-        m.group(1)
-        for m in _LABEL.finditer(text)
-        if not _is_non_citation_match(text, m)
+        m.group(1) for m in _LABEL.finditer(text) if not _is_non_citation_match(text, m)
     ]
 
 
@@ -179,6 +177,7 @@ def _strip_citation_labels(text: str) -> str:
         lambda m: m.group(0) if _is_non_citation_match(text, m) else "",
         text,
     )
+
 
 _CASUAL_GREETING_RE = re.compile(
     r"(?i)^\s*(?:ch[aà]o|xin ch[aà]o|hello|hi|hey|yo|konnichiwa|ohayo|"
@@ -210,11 +209,24 @@ def _has_entry_label(content: str, label: str) -> bool:
     return any(pattern.match(line) for line in re.split(r"\r?\n", scannable))
 
 
+_CONVERSATION_META_RE = re.compile(
+    r"(?i)(?:\b(?:v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m)|tr[uư][oớ]c\s*[đd][oó]|"
+    r"c[aâ]u\s*h[oỏ]i\s*tr[uư][oớ]c|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n|"
+    r"previous\s+(?:question|questions|message|messages|turn)|"
+    r"last\s+message|conversation|history|what\s+did\s+i\s+ask)\b)"
+)
+
+
 def _is_casual_greeting(question: str) -> bool:
     normalized = unicodedata.normalize("NFC", question)
     return bool(_CASUAL_GREETING_RE.search(normalized)) and not bool(
         _BOARD_KEYWORDS_RE.search(normalized)
     )
+
+
+def _is_conversation_meta_question(question: str) -> bool:
+    normalized = unicodedata.normalize("NFC", question)
+    return bool(_CONVERSATION_META_RE.search(normalized))
 
 
 @dataclass(frozen=True)
@@ -646,11 +658,7 @@ def run(
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             total_tokens=total_tokens_sum
-            or (
-                total_prompt_tokens
-                + total_completion_tokens
-                + total_thoughts_tokens
-            ),
+            or (total_prompt_tokens + total_completion_tokens + total_thoughts_tokens),
             thoughts_tokens=total_thoughts_tokens,
             is_estimated=has_missing_usage or has_estimated_usage,
         )
@@ -768,7 +776,10 @@ def run(
                     tool_registry is not None
                     and reply.text.strip()
                     and not _extract_citation_labels(reply.text)
-                    and _is_casual_greeting(question)
+                    and (
+                        _is_casual_greeting(question)
+                        or (bool(history) and _is_conversation_meta_question(question))
+                    )
                 ):
                     return RunResult(
                         context.request_id,
@@ -815,9 +826,11 @@ def run(
                     or not _strip_citation_labels(reply.text).strip()
                 ):
                     citation_invalid = True
-            if not citation_invalid and labels and not _strip_citation_labels(
-                reply.text
-            ).strip():
+            if (
+                not citation_invalid
+                and labels
+                and not _strip_citation_labels(reply.text).strip()
+            ):
                 citation_invalid = True
 
             if citation_invalid:
@@ -1034,13 +1047,10 @@ def run(
                         tool_res.card_search_result is not None
                         or tool_res.evidence_cards
                     ):
-                        search_result = (
-                            tool_res.card_search_result
-                            or CardSearchResult(
-                                tool_res.evidence_cards,
-                                len(tool_res.evidence_cards),
-                                False,
-                            )
+                        search_result = tool_res.card_search_result or CardSearchResult(
+                            tool_res.evidence_cards,
+                            len(tool_res.evidence_cards),
+                            False,
                         )
                         content = evidence.add_cards(
                             search_result,

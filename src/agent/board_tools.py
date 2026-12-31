@@ -163,9 +163,7 @@ def card_details_tool_schema() -> dict[str, object]:
 def card_comments_activity_tool_schema() -> dict[str, object]:
     return {
         "name": CARD_COMMENTS_ACTIVITY_TOOL_NAME,
-        "description": (
-            "Fetch recent comments and activity logs for a single card."
-        ),
+        "description": ("Fetch recent comments and activity logs for a single card."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -363,7 +361,9 @@ def format_board_summary(
             f"{lst.card_count} card(s)"
         )
     if include_ids and board_labels:
-        lines.append("- Available Board Labels (use full list for UPDATE_CARD.labelIds):")
+        lines.append(
+            "- Available Board Labels (use full list for UPDATE_CARD.labelIds):"
+        )
         for lbl in board_labels:
             lines.append(f"  * {_single_line(lbl.name)} (labelId: {lbl.id})")
     return "\n".join(lines)
@@ -459,7 +459,8 @@ def format_card_details(
             f"{_single_line(lbl.name)} (labelId: {lbl.id})" for lbl in board_labels
         )
         header_lines.append(
-            f"  - Available Board Labels (replace-all for UPDATE_CARD.labelIds): {avail}"
+            "  - Available Board Labels (replace-all for UPDATE_CARD.labelIds): "
+            f"{avail}"
         )
 
     if detail.tasks:
@@ -471,7 +472,8 @@ def format_card_details(
 
     if detail.dependencies:
         deps = ", ".join(
-            f"{_single_line(d.card_key or d.card_id)}: {_single_line(d.title)} ({d.status_group})"
+            f"{_single_line(d.card_key or d.card_id)}: "
+            f"{_single_line(d.title)} ({d.status_group})"
             for d in detail.dependencies
         )
         header_lines.append(f"  - Dependencies: {deps}")
@@ -505,7 +507,9 @@ def format_card_details(
     raw_desc = detail.description or "(no description)"
     redacted_desc = redact_secrets(raw_desc)
     if len(redacted_desc) > MAX_CARD_DESC_CHARS:
-        redacted_desc = redacted_desc[:MAX_CARD_DESC_CHARS] + "\n... (description truncated)"
+        redacted_desc = (
+            redacted_desc[:MAX_CARD_DESC_CHARS] + "\n... (description truncated)"
+        )
 
     return "\n".join(header_lines + ["---", redacted_desc])
 
