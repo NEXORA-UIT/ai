@@ -7,7 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from src.agent.github_provider import (
     GitHubActivityItem,
@@ -40,10 +40,25 @@ _FORBIDDEN_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _WHITESPACE_RE = re.compile(r"\s")
+_OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_BLOB_LINE_FRAGMENT_RE = re.compile(r"^L[0-9]+(?:-L[0-9]+)?$")
+_FORBIDDEN_ENCODED_SUBSTRINGS = ("%2e", "%2f", "%5c", "\\")
+
+
+def _is_valid_owner_repo(repository: str) -> bool:
+    if not _OWNER_REPO_RE.fullmatch(repository):
+        return False
+    owner, repo = repository.split("/", 1)
+    return owner not in (".", "..") and repo not in (".", "..")
+
+
+def _single_line(text: str) -> str:
+    return " ".join(text.splitlines()).strip()
 
 
 def sanitize_github_url(url: str | None) -> str | None:
-    """Return url only if it is a safe https://github.com/ link."""
+    """Return a normalized safe https://github.com/<owner>/<repo>... URL."""
     if not isinstance(url, str):
         return None
     cleaned = url.strip()
@@ -66,7 +81,32 @@ def sanitize_github_url(url: str | None) -> str | None:
         or not parsed.path.startswith("/")
     ):
         return None
-    return cleaned
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if len(segments) < 2:
+        return None
+    owner, repo = segments[0], segments[1]
+    if (
+        not _REPO_SEGMENT_RE.fullmatch(owner)
+        or not _REPO_SEGMENT_RE.fullmatch(repo)
+        or owner in (".", "..")
+        or repo in (".", "..")
+    ):
+        return None
+    for seg in segments[2:]:
+        low = seg.casefold()
+        if seg in (".", "..") or any(
+            tok in low for tok in _FORBIDDEN_ENCODED_SUBSTRINGS
+        ):
+            return None
+    normalized_path = "/" + "/".join(segments)
+    safe_fragment = ""
+    if (
+        len(segments) >= 4
+        and segments[2] == "blob"
+        and _BLOB_LINE_FRAGMENT_RE.fullmatch(parsed.fragment)
+    ):
+        safe_fragment = parsed.fragment
+    return urlunsplit(("https", "github.com", normalized_path, "", safe_fragment))
 
 
 def build_repo_overview_url(
@@ -74,7 +114,7 @@ def build_repo_overview_url(
 ) -> str | None:
     """Build a safe GitHub repository or tree URL from validated components."""
     repo_clean = repository.strip().strip("/")
-    if not repo_clean:
+    if not _is_valid_owner_repo(repo_clean):
         return None
     base = f"https://github.com/{repo_clean}"
     clean_path = (path or "").strip().strip("/")
@@ -391,8 +431,9 @@ def format_repo_overview(
         overview.repository, overview.branch, overview.path
     )
     header = (
-        f"{label_prefix}Repository overview: {overview.repository} "
-        f"(branch: {overview.branch}, path: {overview.path or '/'}, "
+        f"{label_prefix}Repository overview: {_single_line(overview.repository)} "
+        f"(branch: {_single_line(overview.branch)}, "
+        f"path: {_single_line(overview.path) or '/'}, "
         f"truncated: {str(truncated).lower()})"
     )
     if safe_url:
@@ -402,7 +443,7 @@ def format_repo_overview(
         lines.append("- (no visible entries)")
     else:
         for entry in visible_entries:
-            lines.append(f"- ({entry.type}) {entry.path}")
+            lines.append(f"- ({_single_line(entry.type)}) {_single_line(entry.path)}")
         if len(safe_entries) > MAX_GITHUB_OVERVIEW_ENTRIES:
             lines.append(f"- ... (truncated to {MAX_GITHUB_OVERVIEW_ENTRIES} entries)")
     return "\n".join(lines)
@@ -430,8 +471,9 @@ def format_file_slice(
         )
     safe_url = sanitize_github_url(file_slice.url)
     header = (
-        f"{label_prefix}File: {file_slice.repository}:{file_slice.path} "
-        f"(branch: {file_slice.branch}{line_span}, "
+        f"{label_prefix}File: {_single_line(file_slice.repository)}:"
+        f"{_single_line(file_slice.path)} "
+        f"(branch: {_single_line(file_slice.branch)}{line_span}, "
         f"truncated: {str(truncated).lower()})"
     )
     if safe_url:
@@ -462,16 +504,16 @@ def format_activity_result(
     )
     lines = [_UNTRUSTED_HEADER, f"Recent GitHub activity ({len(items)} items):"]
     for label, item in zip(resolved_labels, items, strict=True):
-        safe_title = redact_secrets(item.title)
-        details = [f"{item.kind} {item.identifier}"]
+        safe_title = _single_line(redact_secrets(item.title))
+        details = [f"{_single_line(item.kind)} {_single_line(item.identifier)}"]
         if item.author:
-            details.append(f"author: {item.author}")
+            details.append(f"author: {_single_line(item.author)}")
         if item.branch:
-            details.append(f"branch: {item.branch}")
+            details.append(f"branch: {_single_line(item.branch)}")
         if item.state:
-            details.append(f"state: {item.state}")
+            details.append(f"state: {_single_line(item.state)}")
         if item.timestamp:
-            details.append(f"at: {item.timestamp}")
+            details.append(f"at: {_single_line(item.timestamp)}")
         safe_url = sanitize_github_url(item.url)
         url_suffix = f" — URL: {safe_url}" if safe_url else ""
         lines.append(

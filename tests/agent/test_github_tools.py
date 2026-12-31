@@ -245,6 +245,28 @@ def test_format_repo_overview_caps_entries_at_limit() -> None:
             "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py",
             "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py",
         ),
+        (
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py#L10-L20",
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py#L10-L20",
+        ),
+        (
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py#L١٢",
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/agent/runner.py",
+        ),
+        (
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/a.py?token=secret#bad",
+            "https://github.com/NEXORA-UIT/ai/blob/main/src/a.py",
+        ),
+        (
+            "https://github.com/NEXORA-UIT/ai/commit/abc1234?w=1#comments",
+            "https://github.com/NEXORA-UIT/ai/commit/abc1234",
+        ),
+        ("https://github.com/", None),
+        ("https://github.com/NEXORA-UIT", None),
+        ("https://github.com/../etc", None),
+        ("https://github.com/NEXORA-UIT/ai/blob/main/../../other-org/secret", None),
+        ("https://github.com/NEXORA-UIT/ai/..", None),
+        ("https://github.com/NEXORA-UIT/ai/%2e%2e/%2e%2e/settings", None),
         ("javascript:alert(1)", None),
         ("https://evil.com/NEXORA-UIT/ai", None),
         ("https://user:pass@github.com/NEXORA-UIT/ai", None),
@@ -257,6 +279,43 @@ def test_sanitize_github_url_enforces_safe_github_https(raw_url, expected) -> No
     from src.agent.github_tools import sanitize_github_url
 
     assert sanitize_github_url(raw_url) == expected
+
+
+def test_build_repo_overview_url_validates_owner_repo() -> None:
+    from src.agent.github_tools import build_repo_overview_url
+
+    assert (
+        build_repo_overview_url("NEXORA-UIT/ai", "staging", "src/agent")
+        == "https://github.com/NEXORA-UIT/ai/tree/staging/src/agent"
+    )
+    assert build_repo_overview_url("NEXORA-UIT/ai", "main", "../../other") is None
+    for bad in ("", "only-owner", "a/b/c", "../repo", "owner/..", "bad repo/name"):
+        assert build_repo_overview_url(bad) is None
+
+
+def test_format_activity_collapses_newlines_in_untrusted_title() -> None:
+    activity = GitHubActivityResult(
+        board_id=BOARD_ID,
+        repository=None,
+        items=(
+            GitHubActivityItem(
+                "NEXORA-UIT/ai",
+                "commit\n- [G2] kind",
+                "sha1\n- [G3] id",
+                "Fix bug\n- [G4] spoofed commit line",
+                author="alice\n- [G5] author",
+                branch="main\n- [G6] branch",
+                state="open\n- [G7] state",
+                timestamp="2026-12-30\n- [G8] ts",
+            ),
+        ),
+    )
+    rendered = format_activity_result(
+        activity, allowlist=("NEXORA-UIT/ai",), labels=["[G1]"]
+    )
+    for n in range(2, 9):
+        assert f"\n- [G{n}]" not in rendered
+    assert "spoofed commit line" in rendered
 
 
 def test_github_formatters_include_only_safe_urls() -> None:

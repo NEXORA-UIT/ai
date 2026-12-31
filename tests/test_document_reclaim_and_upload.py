@@ -68,7 +68,8 @@ def _make_storage_with_row(
     existing_status: str,
     existing_gen: str | None,
     updated_at: datetime,
-) -> DocumentStorage:
+    is_stale_processing: bool,
+) -> tuple[DocumentStorage, _FakeConn]:
     row = (
         str(uuid4()),
         str(board_id),
@@ -78,25 +79,32 @@ def _make_storage_with_row(
         existing_gen,
         None,
         updated_at,
+        is_stale_processing,
     )
     conn = _FakeConn(row)
-    return DocumentStorage(
-        database_url="postgresql://fake/test",
-        connection_factory=lambda: conn,
+    return (
+        DocumentStorage(
+            database_url="postgresql://fake/test",
+            connection_factory=lambda: conn,
+        ),
+        conn,
     )
 
 
 def test_reclaim_generation_rules_with_10m_ttl() -> None:
+    from src.persistence.document_storage import STALE_PROCESSING_TTL_MINUTES
+
     board_id = uuid4()
     gen_a = uuid4()
     gen_b = uuid4()
     doc_id = uuid4()
 
-    fresh_storage = _make_storage_with_row(
+    fresh_storage, fresh_conn = _make_storage_with_row(
         board_id=board_id,
         existing_status=DocumentStatus.PROCESSING.value,
         existing_gen=str(gen_a),
-        updated_at=datetime.now(UTC) - timedelta(minutes=2),
+        updated_at=datetime.now(UTC) - timedelta(minutes=9, seconds=59),
+        is_stale_processing=False,
     )
     # Matching generation with reclaim=True succeeds immediately.
     persisted_id, _ = fresh_storage.claim_or_create_document(
@@ -112,8 +120,19 @@ def test_reclaim_generation_rules_with_10m_ttl() -> None:
         reclaim=True,
     )
     assert persisted_id
+    select_sql, select_params = next(
+        (sql, params)
+        for sql, params in fresh_conn.cursor_obj.executed
+        if "SELECT id, board_id" in sql
+    )
+    assert "CURRENT_TIMESTAMP" in select_sql
+    assert select_params == {
+        "id": str(doc_id),
+        "stale_minutes": STALE_PROCESSING_TTL_MINUTES,
+    }
+    assert STALE_PROCESSING_TTL_MINUTES == 10
 
-    # Mismatched generation on a fresh (< 10m) PROCESSING row raises 409.
+    # Mismatched generation on a fresh (9m59s < 10m) PROCESSING row raises 409.
     with pytest.raises(ProcessingOwnershipLostError):
         fresh_storage.claim_or_create_document(
             board_id=board_id,
@@ -129,11 +148,12 @@ def test_reclaim_generation_rules_with_10m_ttl() -> None:
         )
 
     # Mismatched generation with reclaim=False stays blocked even when stale.
-    stale_storage = _make_storage_with_row(
+    stale_storage, _ = _make_storage_with_row(
         board_id=board_id,
         existing_status=DocumentStatus.PROCESSING.value,
         existing_gen=str(gen_a),
-        updated_at=datetime.now(UTC) - timedelta(minutes=11),
+        updated_at=datetime.now(UTC) - timedelta(minutes=10),
+        is_stale_processing=True,
     )
     with pytest.raises(ProcessingOwnershipLostError):
         stale_storage.claim_or_create_document(
@@ -219,7 +239,16 @@ def test_upload_cleans_staged_dir_even_without_storage_key(
 
 def test_safe_filename_sanitizes_windows_names_and_max_path(tmp_path) -> None:
     assert _safe_filename("CON.pdf") == "_CON.pdf"
+    assert _safe_filename("CON.a.pdf") == "_CON.a.pdf"
+    assert _safe_filename("COM0.pdf") == "_COM0.pdf"
+    assert _safe_filename("LPT0.pdf") == "_LPT0.pdf"
+    assert _safe_filename("prn.tar.gz") == "_prn.tar.gz"
     assert _safe_filename("nul.txt") == "_nul.txt"
+    long_ext = _safe_filename("file." + ("e" * 30), max_length=12)
+    assert len(long_ext) <= 12
+    assert long_ext.startswith("f.")
+    assert _safe_filename("file.abcdef", max_length=2) == "f"
+    assert _safe_filename("file.abcdef", max_length=1) == "f"
     cleaned = _safe_filename('a<b>c:d"e|f?g*.pdf')
     assert all(ch not in cleaned for ch in '<>:"/\\|?*')
     assert cleaned.endswith(".pdf")

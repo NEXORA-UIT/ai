@@ -184,10 +184,12 @@ def format_card_search_result(
         if include_ids:
             key_part = f", cardKey: {card.card_key}" if card.card_key else ""
             id_line = f"  - cardId: {card.id}{key_part}\n"
+        safe_title = " ".join(card.title.splitlines()).strip()
+        safe_list_name = " ".join(card.list_name.splitlines()).strip()
         lines.append(
-            f"{label} {card.title}\n"
+            f"{label} {safe_title}\n"
             f"{id_line}"
-            f"  - List: {card.list_name} ({card.status_group})\n"
+            f"  - List: {safe_list_name} ({card.status_group})\n"
             f"  - Priority: {card.priority}\n"
             f"  - Due Date: {due_str}\n"
             f"  - Status: {status_note}"

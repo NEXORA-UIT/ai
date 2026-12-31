@@ -604,9 +604,10 @@ class GeminiLlmProvider:
                                     )
                                 elif part.text is not None:
                                     texts.append(part.text)
-                                    if on_delta is not None and part.text:
+                                    if part.text:
                                         emitted_delta = True
-                                        on_delta(part.text)
+                                        if on_delta is not None:
+                                            on_delta(part.text)
                                 elif _is_signature_only_part(part):
                                     continue
                                 else:

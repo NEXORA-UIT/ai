@@ -262,3 +262,20 @@ def test_generate_stream_retries_before_delta_and_not_after_delta() -> None:
     assert exc.value.status_code == 503
     assert attempts == 1
     assert partial == ["half "]
+
+    # Even with on_delta=None, partial streamed text must prevent retry.
+    attempts = 0
+    provider_no_cb = GeminiLlmProvider(
+        api_key="test-key",
+        client_factory=lambda **_kw: SequencedStreamClient(
+            True, emit_before_error=True
+        ),
+    )
+    with pytest.raises(LlmHttpError) as exc_no_cb:
+        asyncio.run(
+            provider_no_cb.generate_stream(
+                _agent_request(), timeout_seconds=10.0, on_delta=None
+            )
+        )
+    assert exc_no_cb.value.status_code == 503
+    assert attempts == 1

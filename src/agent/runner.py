@@ -124,10 +124,11 @@ def _build_instructions(
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
 _CITATION_SHAPE_RE = re.compile(r"^[SCG]\d+$")
-_CITATION_LIKE_RE = re.compile(
-    r"^(?:[SCG]\d+(?:\s*[,;/]\s*[SCG]\d+)*|\[+[SCG]\d+\]*|(?i:document-[\w-]+)"
-    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+_CITATION_INNER = (
+    r"(?:[SCG]\d+(?:\s*[,;/]\s*[SCG]\d+)*|(?i:document-[\w-]+)"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 )
+_CITATION_LIKE_RE = re.compile(rf"^\[*{_CITATION_INNER}\]*$")
 
 
 def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
@@ -136,16 +137,16 @@ def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
     # to digits/letters (ngày 12[S1]) or '(' ([S99](url)).
     if _CITATION_SHAPE_RE.fullmatch(label):
         return False
-    # Ignore identifier indexing (arr[0]) and markdown link labels
-    # ([Xem spec S1](https://...)).
-    start, end = match.span()
-    if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
-        return True
+    # Always validate spoofed/nested citation brackets ([S1, S2], [[S99]],
+    # [[S1, S99]]), [document-*] IDs, and raw UUID brackets before skipping
+    # identifier indexing or markdown links.
+    if _CITATION_LIKE_RE.fullmatch(label):
+        return False
+    _, end = match.span()
+    # Ignore markdown link labels ([Xem spec S1](https://...)) and VN/domain tags.
     if end < len(text) and text[end] == "(":
         return True
-    # Validate spoofed/nested citation brackets ([S1, S2], [[S99]]),
-    # [document-*] IDs, and raw UUID brackets; ignore VN/domain tags.
-    return not bool(_CITATION_LIKE_RE.fullmatch(label))
+    return True
 
 
 def _extract_citation_labels(text: str) -> list[str]:
@@ -179,8 +180,13 @@ _BOARD_KEYWORDS_RE = re.compile(
 
 
 def _has_entry_label(content: str, label: str) -> bool:
-    """Return True only when label anchors an entry line, not untrusted text."""
-    return bool(re.search(rf"(?m)^(?:- )?\[{re.escape(label)}\]\s", content))
+    """Return True only when label anchors a real entry line, not untrusted text."""
+    # Never scan untrusted file contents emitted after a header separator.
+    scannable = re.split(r"\r?\n---\r?\n", content, maxsplit=1)[0]
+    pattern = re.compile(rf"^(?:- )?\[{re.escape(label)}\]\s")
+    # Split strictly on ASCII line endings so Unicode line separators (U+2028)
+    # inside single-line collapsed titles cannot anchor fake entry labels.
+    return any(pattern.match(line) for line in re.split(r"\r?\n", scannable))
 
 
 def _is_casual_greeting(question: str) -> bool:
@@ -592,7 +598,8 @@ def run(
     github_evidence = evidence.github
     context_chars = 0
     model_calls = tool_calls = corrections = 0
-    tool_required_retries = invalid_tool_retries = citation_retries = 0
+    tool_required_retries = invalid_tool_retries = invalid_arguments_retries = 0
+    citation_retries = 0
 
     total_prompt_tokens = 0
     total_completion_tokens = 0
@@ -960,8 +967,12 @@ def run(
                 if exc is not None:
                     emit("tool", {"tool": call.name, "status": "error"})
                     if isinstance(exc, InvalidArguments):
-                        if corrections >= limits.max_corrections:
+                        if (
+                            invalid_arguments_retries >= 1
+                            or corrections >= limits.max_corrections
+                        ):
                             return stop("invalid_arguments")
+                        invalid_arguments_retries += 1
                         corrections += 1
                         messages.append(
                             Message(
@@ -1057,7 +1068,21 @@ def run(
                     except InvalidArguments:
                         error = "invalid_arguments"
                 if error:
-                    if corrections >= limits.max_corrections:
+                    if error == "invalid_tool":
+                        if (
+                            invalid_tool_retries >= 1
+                            or corrections >= limits.max_corrections
+                        ):
+                            return stop(error, error)
+                        invalid_tool_retries += 1
+                    elif error == "invalid_arguments":
+                        if (
+                            invalid_arguments_retries >= 1
+                            or corrections >= limits.max_corrections
+                        ):
+                            return stop(error, error)
+                        invalid_arguments_retries += 1
+                    elif corrections >= limits.max_corrections:
                         return stop(error, error)
                     corrections += 1
                     plan_r.append((call, None, "", error))

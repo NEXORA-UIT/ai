@@ -23,8 +23,8 @@ _WINDOWS_RESERVED_STEMS = frozenset(
         "PRN",
         "AUX",
         "NUL",
-        *(f"COM{i}" for i in range(1, 10)),
-        *(f"LPT{i}" for i in range(1, 10)),
+        *(f"COM{i}" for i in range(0, 10)),
+        *(f"LPT{i}" for i in range(0, 10)),
     }
 )
 
@@ -39,10 +39,17 @@ def _safe_filename(
     suffix = Path(basename).suffix
     stem = basename[: -len(suffix)] if suffix else basename
     stem = stem.rstrip(" .") or Path(_DEFAULT_FILENAME).stem
-    if stem.upper() in _WINDOWS_RESERVED_STEMS:
+    # Windows reserves device names before the first dot (e.g. CON.a.pdf).
+    first_segment = stem.split(".", 1)[0].rstrip(" ")
+    if first_segment.upper() in _WINDOWS_RESERVED_STEMS:
         stem = f"_{stem}"
-    max_stem = max(1, max_length - len(suffix))
-    if len(stem) + len(suffix) > max_length:
+    if len(suffix) >= max_length:
+        if max_length <= 2:
+            return "f"
+        safe_suffix = suffix[: max_length - 1].rstrip(" .")
+        return f"f{safe_suffix}" if safe_suffix else "f"
+    max_stem = max_length - len(suffix)
+    if len(stem) > max_stem:
         stem = stem[:max_stem].rstrip(" .") or "f"
     return f"{stem}{suffix}"
 

@@ -239,3 +239,103 @@ def test_fallback_read_enforces_max_file_size_bytes(tmp_path) -> None:
     ):
         with pytest.raises(FileTooLargeError):
             extract_and_clean(vf, max_file_size_bytes=16)
+
+
+def test_nested_docx_table_does_not_duplicate_text() -> None:
+    from src.ingestion.extraction.python_fallback import extract_with_python_fallback
+
+    mime_docx = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    document = docx.Document()
+    outer = document.add_table(rows=1, cols=1)
+    outer_cell = outer.cell(0, 0)
+    outer_cell.text = "OUTER_MARKER"
+    inner = outer_cell.add_table(rows=1, cols=1)
+    inner.cell(0, 0).text = "INNER_UNIQUE_CELL"
+    para = document.add_paragraph()
+    run = para.add_run("Alpha")
+    run.add_break()
+    run.add_text("Beta")
+    run.add_tab()
+    run.add_text("Gamma")
+    buf = io.BytesIO()
+    document.save(buf)
+
+    result = extract_with_python_fallback(buf.getvalue(), "nested.docx", mime_docx)
+    assert result.raw_text.count("INNER_UNIQUE_CELL") == 1
+    assert result.raw_text.count("OUTER_MARKER") == 1
+    assert "OUTER_MARKER INNER_UNIQUE_CELL" in result.raw_text
+    assert "Alpha\nBeta\tGamma" in result.raw_text
+
+
+def test_docx_actual_uncompressed_bytes_and_entry_count_and_encrypted_pdf(
+    monkeypatch,
+) -> None:
+    import zipfile
+
+    import src.ingestion.extraction.python_fallback as pf
+
+    mime_docx = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+
+    # Actual decompressed byte limit rejects even when header sum reports 0 bytes.
+    normal_docx = _make_docx_bytes("Hello " * 200, "Cell")
+    orig_infolist = zipfile.ZipFile.infolist
+    orig_open = zipfile.ZipFile.open
+    real_sizes: dict[str, int] = {}
+
+    def _zeroed_infolist(self):
+        infos = orig_infolist(self)
+        for info in infos:
+            real_sizes[info.filename] = info.file_size
+            info.file_size = 0
+        return infos
+
+    def _real_open(self, name, mode="r", pwd=None, *, force_zip64=False):
+        if isinstance(name, zipfile.ZipInfo) and name.filename in real_sizes:
+            name.file_size = real_sizes[name.filename]
+        return orig_open(self, name, mode=mode, pwd=pwd, force_zip64=force_zip64)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pf, "MAX_DOCX_UNCOMPRESSED_BYTES", 512)
+        mp.setattr(zipfile.ZipFile, "infolist", _zeroed_infolist)
+        mp.setattr(zipfile.ZipFile, "open", _real_open)
+        with pytest.raises(FileValidationError, match="uncompressed size"):
+            pf.extract_with_python_fallback(normal_docx, "tampered.docx", mime_docx)
+
+    # Too many ZIP entries rejected cleanly.
+    with monkeypatch.context() as mp:
+        mp.setattr(pf, "MAX_DOCX_ZIP_ENTRIES", 3)
+        many_entries = io.BytesIO()
+        with zipfile.ZipFile(many_entries, "w") as zf:
+            for i in range(5):
+                zf.writestr(f"part{i}.xml", "<x/>")
+        with pytest.raises(FileValidationError, match="too many archive entries"):
+            pf.extract_with_python_fallback(
+                many_entries.getvalue(), "many.docx", mime_docx
+            )
+
+    # Encrypted DOCX entry raising RuntimeError is mapped to FileValidationError.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            zipfile.ZipFile,
+            "open",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                RuntimeError("File is encrypted, password required")
+            ),
+        )
+        with pytest.raises(FileValidationError, match="RuntimeError"):
+            pf.extract_with_python_fallback(normal_docx, "enc.docx", mime_docx)
+
+    # Encrypted PDF raises FileValidationError.
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.encrypt("secret")
+    enc_buf = io.BytesIO()
+    writer.write(enc_buf)
+    with pytest.raises(FileValidationError, match="encrypted"):
+        pf.extract_with_python_fallback(
+            enc_buf.getvalue(), "secret.pdf", "application/pdf"
+        )
