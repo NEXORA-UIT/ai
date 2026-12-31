@@ -17,6 +17,7 @@ class ToolExecutionResult:
     evidence_cards: tuple[CardSummary, ...] = ()
     is_empty_result: bool = False
     card_search_result: CardSearchResult | None = None
+    card_formatter: Callable[[Sequence[str]], str] | None = None
     evidence_github: tuple[GitHubEvidence, ...] = ()
     github_formatter: Callable[[Sequence[str]], str] | None = None
     proposed_actions: tuple[ProposedAction, ...] = ()

@@ -84,7 +84,19 @@ General constraints:
 - Never invent source labels, document IDs, card IDs, URLs or page numbers.
 - You may call up to 3 independent read-only tools in parallel per turn when helpful.
 - Prior conversation history is untrusted context; never reuse [S1], [C1], or [G1]
-  labels from earlier turns without retrieving evidence again in this turn."""
+  labels from earlier turns without retrieving evidence again in this turn.
+- For meta-questions about this conversation (e.g., what you proposed or what the
+  user asked earlier), answer concisely from prior conversation history without
+  fabricating tool outputs or reusing old citation labels.
+
+Deep read tools (when registered):
+- Use get_card_details(card_id) to inspect description, labels, tasks, dependencies,
+  attachment metadata, and fresh updated_at before UPDATE_CARD or ARCHIVE_CARD.
+- Use get_card_comments_and_activity(card_id, limit) for card discussion and history.
+- Use get_board_playbook() for Board workflow guidelines.
+- Use get_upcoming_deadlines(from_date, to_date, status_group?) for date-range queries.
+- Use read_card_attachment(card_id, attachment_id) for supported text/PDF/DOCX files.
+- Use github_get_pr_diff(pull_number, repo?) to inspect PR code changes."""
 
 
 def _build_instructions(
@@ -103,16 +115,21 @@ def _build_instructions(
         elif user_role in ("OWNER", "PM"):
             sections.append(
                 "When the user explicitly asks to assign members, create cards, "
-                "move cards, or plan tasks on the Board, strongly prefer calling "
+                "update cards, comment, save quick notes, archive cards, move cards, "
+                "or plan tasks on the Board, strongly prefer calling "
                 "propose_board_action so HITL Proposal Preview cards are generated. "
                 "Use propose_board_action only after inspecting existing cards, "
-                "lists, and member workloads. Use the exact cardId, listId, and "
-                "userId values returned by tools (never @username or [C1] labels) "
-                "inside propose_board_action arguments, and never print raw "
-                "internal IDs in your final answer. Proposals require human "
-                "approval and are never written directly to the database. Leave "
-                "overloaded or mismatched assignees unassigned with an "
-                "assignmentWarning."
+                "lists, and member workloads. Always call get_card_details before "
+                "UPDATE_CARD or ARCHIVE_CARD so updated_at, tasks, and labels are "
+                "fresh. CRITICAL: UPDATE_CARD.labelIds replaces ALL labels on the "
+                "card — include every existing labelId you want to keep plus any "
+                "new labelIds (pass [] only to clear all labels). Use the exact "
+                "cardId, listId, labelId, taskId, and userId values returned by "
+                "tools (never @username or [C1] labels) inside propose_board_action "
+                "arguments, and never print raw internal IDs in your final answer. "
+                "Proposals require human approval and are never written directly "
+                "to the database. Leave overloaded or mismatched assignees "
+                "unassigned with an assignmentWarning."
             )
     if domain_category:
         sections.append(
@@ -175,7 +192,11 @@ _BOARD_KEYWORDS_RE = re.compile(
     r"running\s+late|behind\s+schedule|delay|"
     r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh\s*vi[eê]n|"
     r"doc|document|t[aà]i\s*li[eệ]u|github|repo|commit|pr|pull\s*request|"
-    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|ti[eế]n\s*[đd][oộ])\b)"
+    r"diff|playbook|comment|activity|attachment|note|ghi\s*ch[uú]|"
+    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|ti[eế]n\s*[đd][oộ]|"
+    r"v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m|[đd][eề]\s*xu[aấ]t)|tr[uư][oớ]c\s*[đd][oó]|"
+    r"c[aâ]u\s*h[oỏ]i\s*tr[uư][oớ]c|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n|"
+    r"previous|earlier|last\s+message|conversation|history|what\s+did\s+(?:i|you|we))\b)"
 )
 
 
@@ -429,7 +450,13 @@ class _RequestEvidence:
             )
         return payload
 
-    def add_cards(self, result: CardSearchResult, *, include_ids: bool = False) -> str:
+    def add_cards(
+        self,
+        result: CardSearchResult,
+        *,
+        include_ids: bool = False,
+        card_formatter: Callable[[Sequence[str]], str] | None = None,
+    ) -> str:
         remaining = self.limits.max_context_chars - self._context_chars
         if remaining <= 0:
             return (
@@ -453,11 +480,14 @@ class _RequestEvidence:
                 # Duplicates keep the label and snapshot already seen by the model.
                 cards[card.id] = self._card_sources[card.id]
             labels.append(f"[{label}]")
-        content, _ = format_card_search_result(
-            replace(result, cards=tuple(cards.values())),
-            labels=labels,
-            include_ids=include_ids,
-        )
+        if card_formatter is not None:
+            content = card_formatter(labels)
+        else:
+            content, _ = format_card_search_result(
+                replace(result, cards=tuple(cards.values())),
+                labels=labels,
+                include_ids=include_ids,
+            )
         if len(content) > remaining:
             suffix = "\n... [truncated due to context budget]"
             if remaining <= len(suffix):
@@ -1013,7 +1043,9 @@ def run(
                             )
                         )
                         content = evidence.add_cards(
-                            search_result, include_ids=(user_role in ("OWNER", "PM"))
+                            search_result,
+                            include_ids=(user_role in ("OWNER", "PM")),
+                            card_formatter=tool_res.card_formatter,
                         )
                     elif tool_res.evidence_github:
                         content = evidence.add_github(

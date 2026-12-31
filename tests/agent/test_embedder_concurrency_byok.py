@@ -1,0 +1,318 @@
+"""Tests for Task 6: tool wiring, embedder Condition coordination, BYOK fallback, meta-questions."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from unittest.mock import MagicMock
+
+from src.agent.github_provider import GitHubPullDiff, GitHubRepoSummary
+from src.agent.models import (
+    BoardListSummary,
+    BoardPlaybook,
+    BoardSummary,
+    CardActivityResult,
+    CardAttachmentContent,
+    CardCommentsResult,
+    CardDetail,
+    CardGitActivityBrief,
+    CardLabelItem,
+    CardSearchResult,
+    CardSummary,
+)
+from src.agent.runner import (
+    Limits,
+    ModelReply,
+    RequestContext,
+    _is_casual_greeting,
+)
+from src.agent.service import build_default_tool_registry, chat_with_agent
+
+BOARD_ID = "11111111-1111-4111-8111-111111111111"
+CARD_ID = "22222222-2222-4222-8222-222222222222"
+ATTACH_ID = "33333333-3333-4333-8333-333333333333"
+LABEL_ID = "44444444-4444-4444-8444-444444444444"
+
+
+class _RichBoardProvider:
+    def __init__(self) -> None:
+        self.search_calls = 0
+
+    def get_board_summary(self, board_id: str) -> BoardSummary:
+        return BoardSummary(
+            board_id=board_id,
+            title="Sprint 1",
+            total_cards=1,
+            overdue_cards=0,
+            status_counts={"TODO": 1},
+            lists=(BoardListSummary("list-1", "Todo", "TODO", 1),),
+        )
+
+    def search_board_cards(
+        self,
+        board_id: str,
+        *,
+        query=None,
+        status_group=None,
+        priority=None,
+        is_overdue=None,
+        due_from=None,
+        due_to=None,
+        limit=20,
+        offset=0,
+    ) -> CardSearchResult:
+        self.search_calls += 1
+        return CardSearchResult(
+            cards=(
+                CardSummary(
+                    CARD_ID,
+                    "Existing card alpha",
+                    "MEDIUM",
+                    "TODO",
+                    "Todo",
+                    updated_at="2026-12-30T10:00:00.000Z",
+                ),
+            ),
+            total_count=1,
+            has_more=False,
+        )
+
+    def get_board_labels(self, board_id: str):
+        return (CardLabelItem(LABEL_ID, "Bug", "#f00"),)
+
+    def get_card_details(self, board_id: str, card_id: str) -> CardDetail:
+        return CardDetail(
+            board_id=board_id,
+            id=card_id,
+            card_key="CARD-001",
+            title="Existing card alpha",
+            description="Details",
+            priority="MEDIUM",
+            status_group="TODO",
+            list_id="list-1",
+            list_name="Todo",
+            start_date=None,
+            due_date=None,
+            archived_at=None,
+            updated_at="2026-12-30T10:00:00.000Z",
+            is_overdue=False,
+            git_activities=(
+                CardGitActivityBrief(
+                    "g-1",
+                    "NEXORA-UIT/be",
+                    "pull_request",
+                    "5",
+                    "Fix login",
+                    "alice",
+                    "main",
+                    "open",
+                    "https://github.com/NEXORA-UIT/be/pull/5",
+                    "2026-12-01",
+                ),
+            ),
+        )
+
+    def get_card_comments(self, board_id: str, card_id: str, *, limit=30, offset=0):
+        return CardCommentsResult(board_id, card_id, (), 0, False)
+
+    def get_card_activity(self, board_id: str, card_id: str, *, limit=30, offset=0):
+        return CardActivityResult(board_id, card_id, (), 0, False)
+
+    def get_board_playbook(self, board_id: str):
+        return BoardPlaybook(board_id, "KANBAN", "# Playbook")
+
+    def read_card_attachment_bytes(self, board_id: str, card_id: str, attachment_id: str, *, max_bytes=5 * 1024 * 1024):
+        return CardAttachmentContent("photo.png", "image/png", b"\x89PNG")
+
+
+class _DiffGitHubProvider:
+    def list_active_repos(self, board_id: str):
+        return (GitHubRepoSummary("NEXORA-UIT/be", "main", "ACTIVE", True),)
+
+    def get_repo_tree(self, board_id: str, repo: str, *, path: str = ""):
+        raise NotImplementedError
+
+    def read_repo_file(self, board_id: str, repo: str, path: str, *, start_line=None, end_line=None):
+        raise NotImplementedError
+
+    def get_recent_activity(self, board_id: str, *, repo=None, limit=20):
+        raise NotImplementedError
+
+    def get_pull_diff(self, board_id: str, pull_number: int, *, repo=None):
+        return GitHubPullDiff(
+            board_id=board_id,
+            repo=repo or "NEXORA-UIT/be",
+            pull_number=pull_number,
+            title="PR diff test",
+            state="open",
+            url=f"https://github.com/NEXORA-UIT/be/pull/{pull_number}",
+            diff_text="@@ -1 +1 @@\n-old\n+new",
+            truncated=False,
+        )
+
+
+def test_concurrent_propose_calls_wait_on_condition_and_reuse_vectors() -> None:
+    started_first = threading.Event()
+    release_first = threading.Event()
+    embed_calls = 0
+    embed_lock = threading.Lock()
+
+    class _CoordinatingEmbedder:
+        def embed_texts(self, texts):
+            nonlocal embed_calls
+            with embed_lock:
+                embed_calls += 1
+                call_num = embed_calls
+            if call_num == 1:
+                started_first.set()
+                release_first.wait(timeout=3.0)
+            return [
+                [1.0, 0.0] if "alpha" in t.lower() or "clone" in t.lower() else [0.0, 1.0]
+                for t in texts
+            ]
+
+    provider = _RichBoardProvider()
+    registry = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=provider,
+        user_role="PM",
+        proposal_embedder=_CoordinatingEmbedder(),
+    )
+    ctx = RequestContext(request_id="req-1", board_id=BOARD_ID)
+    lim = Limits(max_model_calls=12, max_tool_calls=10)
+
+    results = []
+
+    def run_proposal(title: str) -> None:
+        args = json.dumps(
+            {
+                "actionType": "CREATE_CARD",
+                "summary": f"Create {title}",
+                "payload": {"title": title},
+            }
+        )
+        results.append(registry.execute("propose_board_action", args, ctx, lim))
+
+    t1 = threading.Thread(target=run_proposal, args=("Clone feature one",))
+    t2 = threading.Thread(target=run_proposal, args=("Clone feature two",))
+    t1.start()
+    assert started_first.wait(timeout=2.0)
+    t2.start()
+    time.sleep(0.15)
+    release_first.set()
+    t1.join(timeout=3.0)
+    t2.join(timeout=3.0)
+
+    assert len(results) == 2
+    assert all(res.proposed_actions for res in results)
+    # Both proposals received duplicateWarning derived from semantic vectors (second did NOT drop dedup!).
+    warnings = [
+        res.proposed_actions[0].payload_json.get("duplicateWarning")
+        for res in results
+    ]
+    assert all(isinstance(w, str) and "Possible duplicate" in w for w in warnings)
+
+
+def test_byok_skips_lazy_embedder_when_gemini_key_unset(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "src.agent.service._LazyProposalEmbedder.embed_texts",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("_LazyProposalEmbedder should not run without GEMINI_API_KEY")
+        ),
+    )
+
+    class _SimpleModel:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            self.turn += 1
+            if self.turn == 1:
+                from src.agent.runner import ToolCall
+
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall(
+                            "tc-1",
+                            "propose_board_action",
+                            json.dumps(
+                                {
+                                    "actionType": "CREATE_QUICK_NOTE",
+                                    "summary": "Add note",
+                                    "payload": {"content": "BYOK note works"},
+                                }
+                            ),
+                        ),
+                    )
+                )
+            return ModelReply(text="Proposed quick note.")
+
+    provider = _RichBoardProvider()
+    res = chat_with_agent(
+        "Save a quick note: BYOK note works",
+        BOARD_ID,
+        model=_SimpleModel(),
+        retriever=MagicMock(),
+        board_provider=provider,
+        user_role="PM",
+    )
+    assert res.status == "answered"
+    assert len(res.proposed_actions) == 1
+    assert res.proposed_actions[0].action_type == "CREATE_QUICK_NOTE"
+    assert provider.search_calls == 0
+
+
+def test_new_read_tools_wired_with_labels_attachment_guard_and_pr_diff() -> None:
+    provider = _RichBoardProvider()
+    gh = _DiffGitHubProvider()
+    ctx = RequestContext(request_id="req-2", board_id=BOARD_ID)
+    lim = Limits(max_model_calls=12, max_tool_calls=10)
+
+    pm_reg = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=provider,
+        github_provider=gh,
+        github_repos=gh.list_active_repos(BOARD_ID),
+        user_role="PM",
+    )
+    pm_summary = pm_reg.execute("get_board_summary", "{}", ctx, lim)
+    assert LABEL_ID in pm_summary.content
+
+    pm_detail = pm_reg.execute("get_card_details", json.dumps({"card_id": CARD_ID}), ctx, lim)
+    assert pm_detail.card_formatter is not None
+    assert LABEL_ID in pm_detail.card_formatter(["[C1]"])
+    assert pm_detail.evidence_cards[0].id == CARD_ID
+
+    att_rejected = pm_reg.execute(
+        "read_card_attachment",
+        json.dumps({"card_id": CARD_ID, "attachment_id": ATTACH_ID}),
+        ctx,
+        lim,
+    )
+    assert "Unsupported attachment type" in att_rejected.content
+
+    diff_res = pm_reg.execute(
+        "github_get_pr_diff",
+        json.dumps({"pull_number": 5}),
+        ctx,
+        lim,
+    )
+    assert diff_res.evidence_github[0].url == "https://github.com/NEXORA-UIT/be/pull/5"
+
+    mem_reg = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=provider,
+        user_role="MEMBER",
+    )
+    assert LABEL_ID not in mem_reg.execute("get_board_summary", "{}", ctx, lim).content
+
+
+def test_meta_questions_are_not_short_circuited_as_casual_greetings() -> None:
+    assert _is_casual_greeting("xin chào") is True
+    assert _is_casual_greeting("hello!") is True
+    assert _is_casual_greeting("hi, bạn vừa đề xuất gì?") is False
+    assert _is_casual_greeting("chào bạn, tóm tắt lại cuộc trò chuyện trước đó") is False
+    assert _is_casual_greeting("hello, what were my previous questions?") is False
+    assert _is_casual_greeting("chào, câu hỏi trước của tôi là gì?") is False
