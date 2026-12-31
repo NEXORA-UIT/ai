@@ -6,10 +6,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from src.agent.groq_model import GroqResponsesModel
 from src.agent.http_board_provider import HttpBoardDataProvider
 from src.agent.models import BoardSummary, CardSearchResult, CardSummary
-from src.agent.runner import Limits
+from src.agent.runner import Limits, ModelReply, ToolCall
 from src.agent.service import chat_with_agent
 from src.agent.tools import EvidenceChunk
 
@@ -47,43 +46,38 @@ class Provider:
 
 
 def chat(retriever, provider, calls, answer, *, limits=None):
-    """Keep the real service/registry/runner/adapter; replace only remote I/O."""
-    requests = []
+    """Keep the real service/registry/runner; script only the Model replies."""
+    requests: list[dict[str, object]] = []
 
-    def respond(request):
-        requests.append(json.loads(request.content))
-        index = len(requests) - 1
-        if index < len(calls):
-            name, arguments = calls[index]
-            output = [
+    class _RecordingModel:
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            requests.append(
                 {
-                    "type": "function_call",
-                    "call_id": f"call-{index}",
-                    "name": name,
-                    "arguments": json.dumps(arguments),
+                    "input": [
+                        {"type": "function_call_output", "output": m.content}
+                        for m in messages
+                        if m.role == "tool"
+                    ]
                 }
-            ]
-        else:
-            output = [
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": answer}],
-                }
-            ]
-        return httpx.Response(200, json={"status": "completed", "output": output})
+            )
+            index = len(requests) - 1
+            if index < len(calls):
+                name, arguments = calls[index]
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall(f"call-{index}", name, json.dumps(arguments)),
+                    )
+                )
+            return ModelReply(text=answer)
 
-    with GroqResponsesModel(
-        model="offline", api_key="synthetic-key", transport=httpx.MockTransport(respond)
-    ) as model:
-        result = chat_with_agent(
-            "Compare evidence",
-            BOARD,
-            model=model,
-            retriever=retriever,
-            board_provider=provider,
-            limits=limits,
-        )
+    result = chat_with_agent(
+        "Compare evidence",
+        BOARD,
+        model=_RecordingModel(),
+        retriever=retriever,
+        board_provider=provider,
+        limits=limits,
+    )
     return result, requests
 
 

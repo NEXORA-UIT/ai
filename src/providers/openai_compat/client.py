@@ -37,7 +37,7 @@ DEFAULT_MODELS: dict[str, str] = {
     "deepseek": "deepseek-chat",
 }
 
-_REASONING_MODEL_RE = re.compile(r"^(?:o1|o3|o4)(?:$|[-_])", re.IGNORECASE)
+_REASONING_MODEL_RE = re.compile(r"^(?:o1|o3|o4|gpt-5)(?:$|[-_.])", re.IGNORECASE)
 _VALID_COMPAT_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _VALID_STREAM_FINISH_REASONS = frozenset({"stop", "tool_calls"})
 

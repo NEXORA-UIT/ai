@@ -420,14 +420,14 @@ def build_default_tool_registry(
                 _handle_board_playbook,
             )
 
-        sig_search = inspect.signature(board_provider.search_board_cards)
-        supports_dates = (
-            "due_from" in sig_search.parameters
-            and "due_to" in sig_search.parameters
-        ) or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD
-            for p in sig_search.parameters.values()
-        )
+        search_cards_fn = getattr(board_provider, "search_board_cards", None)
+        supports_dates = False
+        if callable(search_cards_fn):
+            sig_search = inspect.signature(search_cards_fn)
+            supports_dates = (
+                "due_from" in sig_search.parameters
+                and "due_to" in sig_search.parameters
+            )
         if supports_dates:
 
             def _handle_upcoming_deadlines(
@@ -1541,6 +1541,21 @@ def chat_with_agent(
                 e2e_ms=e2e_ms,
                 question_preview=question.strip(),
                 answer_preview=result.answer,
+                prompt_tokens=(
+                    result.usage.prompt_tokens if result.usage is not None else None
+                ),
+                completion_tokens=(
+                    result.usage.completion_tokens if result.usage is not None else None
+                ),
+                total_tokens=(
+                    result.usage.total_tokens if result.usage is not None else None
+                ),
+                thoughts_tokens=(
+                    result.usage.thoughts_tokens if result.usage is not None else None
+                ),
+                usage_is_estimated=(
+                    result.usage.is_estimated if result.usage is not None else None
+                ),
             )
         )
         return result
