@@ -73,6 +73,18 @@ class GitHubActivityResult:
     items: tuple[GitHubActivityItem, ...]
 
 
+@dataclass(frozen=True)
+class GitHubPullDiff:
+    board_id: str
+    repo: str
+    pull_number: int
+    title: str
+    state: str | None
+    url: str | None
+    diff_text: str
+    truncated: bool = False
+
+
 class GitHubDataProvider(Protocol):
     def list_active_repos(self, board_id: str) -> tuple[GitHubRepoSummary, ...]: ...
 

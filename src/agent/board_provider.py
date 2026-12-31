@@ -21,6 +21,8 @@ class BoardDataProvider(Protocol):
         status_group: str | None = None,
         priority: str | None = None,
         is_overdue: bool | None = None,
+        due_from: str | None = None,
+        due_to: str | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> CardSearchResult:
