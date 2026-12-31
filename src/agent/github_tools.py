@@ -13,6 +13,7 @@ from src.agent.github_provider import (
     GitHubActivityItem,
     GitHubActivityResult,
     GitHubFileSlice,
+    GitHubPullDiff,
     GitHubRepoOverview,
     GitHubToolError,
 )
@@ -21,8 +22,10 @@ from src.agent.tools import InvalidArguments
 GITHUB_OVERVIEW_TOOL_NAME = "github_get_repo_overview"
 GITHUB_READ_FILE_TOOL_NAME = "github_read_file"
 GITHUB_ACTIVITY_TOOL_NAME = "github_get_recent_activity"
+GITHUB_PR_DIFF_TOOL_NAME = "github_get_pr_diff"
 
 MAX_GITHUB_FILE_CHARS = 12_000
+MAX_GITHUB_DIFF_CHARS = 20_000
 MAX_GITHUB_OVERVIEW_ENTRIES = 200
 DEFAULT_GITHUB_ACTIVITY_LIMIT = 20
 MAX_GITHUB_ACTIVITY_LIMIT = 50
@@ -330,6 +333,75 @@ def github_activity_tool_schema() -> dict[str, object]:
             "additionalProperties": False,
         },
     }
+
+
+def github_pr_diff_tool_schema() -> dict[str, object]:
+    return {
+        "name": GITHUB_PR_DIFF_TOOL_NAME,
+        "description": (
+            "Fetch the unified diff of a pull request from a connected Board GitHub "
+            "repository (truncated at 20,000 chars, secrets redacted)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pull_number": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2_147_483_647,
+                    "description": "Pull request number.",
+                },
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Optional repository in owner/repo format when multiple "
+                        "repos are connected."
+                    ),
+                },
+            },
+            "required": ["pull_number"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def validate_pr_diff_args(arguments: str) -> dict[str, Any]:
+    data = _parse_args_dict(arguments, {"pull_number", "repo"})
+    pull_number = data.get("pull_number")
+    if (
+        type(pull_number) is not int
+        or pull_number < 1
+        or pull_number > 2_147_483_647
+    ):
+        raise InvalidArguments("invalid_arguments")
+    return {
+        "pull_number": pull_number,
+        "repo": _optional_str(data, "repo"),
+    }
+
+
+def format_pr_diff(
+    diff: GitHubPullDiff,
+    *,
+    labels: Sequence[str] | None = None,
+) -> str:
+    label_prefix = f"{labels[0]} " if labels else ""
+    safe_title = _single_line(redact_secrets(diff.title))
+    safe_repo = _single_line(diff.repo)
+    safe_state = _single_line(diff.state or "unknown")
+    safe_url = sanitize_github_url(diff.url)
+    redacted = redact_secrets(diff.diff_text)
+    truncated = diff.truncated
+    if len(redacted) > MAX_GITHUB_DIFF_CHARS:
+        redacted = redacted[:MAX_GITHUB_DIFF_CHARS]
+        truncated = True
+    header = (
+        f"{label_prefix}Pull Request #{diff.pull_number} in {safe_repo} "
+        f"(state: {safe_state}, truncated: {str(truncated).lower()}): {safe_title}"
+    )
+    if safe_url:
+        header = f"{header}\nURL: {safe_url}"
+    return "\n".join([_UNTRUSTED_HEADER, header, "---", redacted])
 
 
 def _parse_args_dict(arguments: str, allowed_keys: set[str]) -> dict[str, Any]:
