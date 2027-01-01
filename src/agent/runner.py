@@ -20,7 +20,7 @@ from uuid import UUID
 
 from src.agent.board_tools import format_card_search_result
 from src.agent.github_tools import GitHubEvidence, sanitize_github_url
-from src.agent.models import CardSearchResult, CardSummary
+from src.agent.models import BoardEvidenceSource, CardSearchResult, CardSummary
 from src.agent.proposal_tools import MAX_PROPOSALS_PER_TURN, ProposedAction
 from src.agent.tools import (
     TOOL_NAME,
@@ -78,8 +78,8 @@ For GitHub repository queries (when GitHub tools are available):
 General constraints:
 - Do not wrap status, list names, priority, or other text in square brackets.
 - Use Markdown headings, bullets, bold text or tables when they improve readability.
-- Keep [S1], [C1], and [G1] source labels unchanged as the only square-bracket
-  expressions.
+- Keep [S1], [C1], [G1], and [B1] source labels unchanged as the only
+  square-bracket expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
 - Never invent source labels, document IDs, card IDs, URLs or page numbers.
 - You may call up to 3 independent read-only tools in parallel per turn when helpful.
@@ -92,10 +92,13 @@ General constraints:
 Deep read tools (when registered):
 - Use get_card_details(card_id) to inspect description, labels, tasks, dependencies,
   attachment metadata, and fresh updated_at before UPDATE_CARD or ARCHIVE_CARD.
-- Use get_card_comments_and_activity(card_id, limit) for card discussion and history.
-- Use get_board_playbook() for Board workflow guidelines.
+- Use get_card_comments_and_activity(card_id, limit) for card discussion and history;
+  cite its returned [C1] card label when referencing it.
+- Use get_board_playbook() for Board workflow guidelines; cite its returned [B1]
+  label when referencing playbook rules.
 - Use get_upcoming_deadlines(from_date, to_date, status_group?) for date-range queries.
-- Use read_card_attachment(card_id, attachment_id) for supported text/PDF/DOCX files.
+- Use read_card_attachment(card_id, attachment_id) for supported text/PDF/DOCX files;
+  cite its returned [C1] card label when referencing it.
 - Use github_get_pr_diff(pull_number, repo?) to inspect PR code changes."""
 
 
@@ -140,9 +143,9 @@ def _build_instructions(
 
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
-_CITATION_SHAPE_RE = re.compile(r"^[SCG]\d+$")
+_CITATION_SHAPE_RE = re.compile(r"^[SCGB]\d+$")
 _CITATION_INNER = (
-    r"(?:[SCG]\d+(?:\s*[,;/]\s*[SCG]\d+)*|(?i:document-[\w-]+)"
+    r"(?:[SCGB]\d+(?:\s*[,;/]\s*[SCGB]\d+)*|(?i:document-[\w-]+)"
     r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 )
 _CITATION_LIKE_RE = re.compile(rf"^\[*{_CITATION_INNER}\]*$")
@@ -381,6 +384,14 @@ class GitHubReference:
 
 
 @dataclass(frozen=True)
+class BoardSourceReference:
+    label: str
+    key: str
+    board_id: str
+    title: str
+
+
+@dataclass(frozen=True)
 class RunResult:
     request_id: str
     status: str
@@ -393,6 +404,7 @@ class RunResult:
     usage: UsageMetrics | None = None
     provider: str | None = None
     model: str | None = None
+    board_references: tuple[BoardSourceReference, ...] = ()
 
 
 def _check_evidence(chunk: EvidenceChunk, board_id: str) -> None:
@@ -438,10 +450,12 @@ class _RequestEvidence:
         self.documents: dict[str, Citation] = {}
         self.cards: dict[str, CardReference] = {}
         self.github: dict[str, GitHubReference] = {}
+        self.board_sources: dict[str, BoardSourceReference] = {}
         self._document_keys: set[tuple[str, str]] = set()
         self._card_labels: dict[str, str] = {}
         self._card_sources: dict[str, CardSummary] = {}
         self._github_labels: dict[tuple[str, str, str], str] = {}
+        self._board_source_labels: dict[tuple[str, str], str] = {}
         self.proposed_actions: list[ProposedAction] = []
         self._context_chars = 0
 
@@ -577,6 +591,53 @@ class _RequestEvidence:
         self._context_chars += len(content)
         return content
 
+    def add_board_sources(
+        self,
+        items: tuple[BoardEvidenceSource, ...],
+        formatter: Callable[[Sequence[str]], str] | None = None,
+    ) -> str:
+        for item in items:
+            check_board_scope(item.board_id, self.board_id)
+        remaining = self.limits.max_context_chars - self._context_chars
+        if remaining <= 0:
+            return (
+                "Board context budget exhausted; answer using already "
+                "retrieved evidence."
+            )
+        labels: list[str] = []
+        pending: list[tuple[tuple[str, str], str, BoardSourceReference]] = []
+        next_index = len(self.board_sources) + 1
+        for item in items:
+            key = (item.board_id, item.key)
+            label = self._board_source_labels.get(key)
+            if label is None:
+                label = f"B{next_index}"
+                next_index += 1
+                pending.append(
+                    (
+                        key,
+                        label,
+                        BoardSourceReference(
+                            f"[{label}]", item.key, item.board_id, item.title
+                        ),
+                    )
+                )
+            labels.append(f"[{label}]")
+        content = formatter(labels) if formatter is not None else ""
+        if len(content) > remaining:
+            suffix = "\n... [truncated due to context budget]"
+            content = (
+                content[:remaining]
+                if remaining <= len(suffix)
+                else content[: remaining - len(suffix)] + suffix
+            )
+        for key, label, reference in pending:
+            if _has_entry_label(content, label):
+                self._board_source_labels[key] = label
+                self.board_sources[label] = reference
+        self._context_chars += len(content)
+        return content
+
     def bound_text(self, content: str) -> str:
         remaining = self.limits.max_context_chars - self._context_chars
         if remaining <= 0:
@@ -651,6 +712,7 @@ def run(
     doc_evidence = evidence.documents
     card_evidence = evidence.cards
     github_evidence = evidence.github
+    board_evidence = evidence.board_sources
     context_chars = 0
     model_calls = tool_calls = corrections = 0
     tool_required_retries = invalid_tool_retries = invalid_arguments_retries = 0
@@ -830,6 +892,7 @@ def run(
                 label not in doc_evidence
                 and label not in card_evidence
                 and label not in github_evidence
+                and label not in board_evidence
                 for label in labels
             )
             if not citation_invalid and tools_executed == {TOOL_NAME} and doc_evidence:
@@ -863,14 +926,15 @@ def run(
                             *doc_evidence.keys(),
                             *card_evidence.keys(),
                             *github_evidence.keys(),
+                            *board_evidence.keys(),
                         )
                     )
                     hint = (
                         f"Use only verified citation labels from: "
                         f"{', '.join(valid_labels)}."
                         if valid_labels
-                        else "Do not emit any [S*], [C*], or [G*] citation labels "
-                        "because no evidence was retrieved."
+                        else "Do not emit any [S*], [C*], [G*], or [B*] citation "
+                        "labels because no evidence was retrieved."
                     )
                     messages.append(
                         Message(
@@ -907,6 +971,11 @@ def run(
                     github_evidence[lbl] for lbl in labels if lbl in github_evidence
                 )
             )
+            board_references = tuple(
+                dict.fromkeys(
+                    board_evidence[lbl] for lbl in labels if lbl in board_evidence
+                )
+            )
             return RunResult(
                 context.request_id,
                 "answered",
@@ -917,6 +986,7 @@ def run(
                 github_references,
                 tuple(evidence.proposed_actions),
                 usage=current_usage(),
+                board_references=board_references,
             )
 
         if len(reply.tool_calls) < 1:
@@ -1073,6 +1143,11 @@ def run(
                     elif tool_res.evidence_github:
                         content = evidence.add_github(
                             tool_res.evidence_github, tool_res.github_formatter
+                        )
+                    elif tool_res.evidence_board_sources:
+                        content = evidence.add_board_sources(
+                            tool_res.evidence_board_sources,
+                            tool_res.board_source_formatter,
                         )
                     elif tool_res.proposed_actions:
                         evidence.add_proposals(tool_res.proposed_actions)

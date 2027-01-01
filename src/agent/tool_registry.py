@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.agent.github_tools import GitHubEvidence
-from src.agent.models import CardSearchResult, CardSummary
+from src.agent.models import BoardEvidenceSource, CardSearchResult, CardSummary
 from src.agent.proposal_tools import ProposedAction
 from src.agent.tools import EvidenceChunk, InvalidArguments
 
@@ -20,6 +20,8 @@ class ToolExecutionResult:
     card_formatter: Callable[[Sequence[str]], str] | None = None
     evidence_github: tuple[GitHubEvidence, ...] = ()
     github_formatter: Callable[[Sequence[str]], str] | None = None
+    evidence_board_sources: tuple[BoardEvidenceSource, ...] = ()
+    board_source_formatter: Callable[[Sequence[str]], str] | None = None
     proposed_actions: tuple[ProposedAction, ...] = ()
 
 

@@ -174,3 +174,10 @@ class CardAttachmentContent:
     file_name: str
     mime_type: str
     content_bytes: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class BoardEvidenceSource:
+    key: str
+    board_id: str
+    title: str

@@ -522,8 +522,8 @@ def format_card_comments_and_activity(
     comments_error: str | None = None,
     activity_error: str | None = None,
 ) -> str:
-    label_part = f" for {card_label}" if card_label else ""
-    header = [_UNTRUSTED_BOARD_HEADER, f"Card discussion & activity{label_part}:"]
+    prefix = f"{card_label} " if card_label else ""
+    header = [_UNTRUSTED_BOARD_HEADER, f"{prefix}Card discussion & activity:"]
     if comments_error:
         header.append(f"- Comments unavailable: {_single_line(comments_error)}")
     elif comments_res is not None:
@@ -574,6 +574,7 @@ def format_card_comments_and_activity(
 def format_board_playbook(
     playbook: BoardPlaybook,
     *,
+    label: str | None = None,
     max_chars: int = MAX_PLAYBOOK_CHARS,
 ) -> str:
     template = _single_line(playbook.playbook_template or "None")
@@ -582,9 +583,11 @@ def format_board_playbook(
     truncated = len(redacted) > max_chars
     if truncated:
         redacted = redacted[:max_chars]
+    prefix = f"{label} " if label else ""
     header = [
         _UNTRUSTED_BOARD_HEADER,
-        f"Board Playbook (template: {template}, truncated: {str(truncated).lower()}):",
+        f"{prefix}Board Playbook (template: {template}, "
+        f"truncated: {str(truncated).lower()}):",
         "---",
         redacted,
     ]
@@ -599,11 +602,11 @@ def format_card_attachment_result(
     card_label: str | None = None,
 ) -> str:
     safe_name = _single_line(file_name)
-    card_part = f" on {card_label}" if card_label else ""
+    prefix = f"{card_label} " if card_label else ""
     redacted = redact_secrets(text)
     header = [
         _UNTRUSTED_BOARD_HEADER,
-        f"Attachment '{safe_name}'{card_part} (truncated: {str(truncated).lower()}):",
+        f"{prefix}Attachment '{safe_name}' (truncated: {str(truncated).lower()}):",
         "---",
         redacted,
     ]

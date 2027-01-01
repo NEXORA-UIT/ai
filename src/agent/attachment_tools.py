@@ -29,6 +29,14 @@ _CANONICAL_MIME_BY_EXT: dict[str, str] = {
     ".pdf": "application/pdf",
     ".docx": DOCX_MIME_TYPE,
 }
+_ALLOWED_MIMES_BY_EXT: dict[str, frozenset[str]] = {
+    ".pdf": frozenset({"application/pdf"}),
+    ".docx": frozenset({DOCX_MIME_TYPE}),
+    ".txt": frozenset({"text/plain"}),
+    ".md": frozenset({"text/markdown", "text/x-markdown", "text/plain"}),
+    ".csv": frozenset({"text/csv", "application/csv", "text/plain"}),
+    ".json": frozenset({"application/json", "text/json", "text/plain"}),
+}
 
 
 def validate_attachment_extension(file_name: str) -> str:
@@ -45,14 +53,25 @@ def validate_attachment_extension(file_name: str) -> str:
     return ext
 
 
-def _resolve_doc_mime(ext: str, mime_type: str | None) -> str:
-    canonical = _CANONICAL_MIME_BY_EXT[ext]
+def validate_attachment_mime(ext: str, mime_type: str | None) -> str | None:
+    """Reject explicit MIME types incompatible with ext; allow missing/octet-stream."""
     if not mime_type:
-        return canonical
+        return None
     cleaned = mime_type.split(";", 1)[0].strip().lower()
     if cleaned in ("", "application/octet-stream"):
-        return canonical
-    return cleaned if cleaned == canonical else canonical
+        return None
+    allowed = _ALLOWED_MIMES_BY_EXT.get(ext)
+    if allowed is not None and cleaned not in allowed:
+        raise ValueError(
+            f"Attachment MIME type '{cleaned}' does not match extension '{ext}'."
+        )
+    return cleaned
+
+
+def _resolve_doc_mime(ext: str, mime_type: str | None) -> str:
+    canonical = _CANONICAL_MIME_BY_EXT[ext]
+    cleaned = validate_attachment_mime(ext, mime_type)
+    return cleaned or canonical
 
 
 def extract_attachment_text(
@@ -73,6 +92,7 @@ def extract_attachment_text(
         )
 
     if ext in _PLAIN_TEXT_EXTENSIONS:
+        validate_attachment_mime(ext, mime_type)
         raw_text = raw_bytes.decode("utf-8", errors="replace").replace("\x00", "")
     else:
         resolved_mime = _resolve_doc_mime(ext, mime_type)

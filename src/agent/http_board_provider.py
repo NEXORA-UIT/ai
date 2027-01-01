@@ -10,6 +10,7 @@ from uuid import UUID
 
 import httpx
 
+from src.agent.attachment_tools import validate_attachment_mime
 from src.agent.board_provider import BoardDataProvider
 from src.agent.models import (
     BoardListSummary,
@@ -512,6 +513,7 @@ class HttpBoardDataProvider(BoardDataProvider):
                             f"Unsupported attachment type '{ext or 'unknown'}'. "
                             f"Allowed types: {allowed}."
                         )
+                    validate_attachment_mime(ext, content_type)
 
                 raw_cl = response.headers.get("Content-Length")
                 if raw_cl:

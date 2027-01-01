@@ -375,3 +375,34 @@ def test_read_card_attachment_ext_check_before_stream_and_sanitizes_name() -> No
         allowed_extensions=frozenset({".pdf", ".docx", ".txt", ".md", ".csv", ".json"}),
     )
     assert pdf_res.file_name.endswith(".pdf")
+
+
+def test_read_card_attachment_rejects_mismatched_mime_before_streaming() -> None:
+    iterated = False
+
+    class GuardedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal iterated
+            iterated = True
+            yield b"plain text"
+
+    def mismatch_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "image/png",
+                "Content-Disposition": 'attachment; filename="notes.txt"',
+            },
+            stream=GuardedStream(),
+        )
+
+    with pytest.raises(ValueError, match="does not match extension"):
+        _board_provider(mismatch_handler).read_card_attachment_bytes(
+            BOARD_ID,
+            CARD_ID,
+            ATTACH_ID,
+            allowed_extensions=frozenset(
+                {".pdf", ".docx", ".txt", ".md", ".csv", ".json"}
+            ),
+        )
+    assert iterated is False

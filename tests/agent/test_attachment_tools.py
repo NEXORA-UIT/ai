@@ -140,3 +140,37 @@ def test_redact_secrets_is_linear_time_on_unmatched_private_key_markers() -> Non
         "prefix -----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY----- suffix"
     )
     assert redact_secrets(closed) == "prefix [REDACTED_SECRET] suffix"
+
+
+@pytest.mark.parametrize(
+    "file_name,mime_type,content",
+    [
+        ("notes.txt", "image/png", b"plain text"),
+        ("spec.pdf", "text/plain", b"%PDF-1.4 fake"),
+        ("brief.docx", "image/jpeg", b"PK\x03\x04fake"),
+        ("README.md", "application/pdf", b"# title"),
+    ],
+)
+def test_extract_attachment_text_rejects_mismatched_explicit_mime(
+    file_name: str, mime_type: str, content: bytes
+) -> None:
+    with pytest.raises(ValueError, match="does not match extension"):
+        extract_attachment_text(content, file_name, mime_type)
+
+
+@pytest.mark.parametrize(
+    "file_name,mime_type",
+    [
+        ("notes.txt", None),
+        ("notes.txt", ""),
+        ("notes.txt", "application/octet-stream"),
+        ("notes.txt", "text/plain; charset=utf-8"),
+        ("README.md", "text/markdown"),
+    ],
+)
+def test_extract_attachment_text_allows_compatible_or_fallback_mime(
+    file_name: str, mime_type: str | None
+) -> None:
+    text, truncated = extract_attachment_text(b"hello", file_name, mime_type)
+    assert text == "hello"
+    assert truncated is False

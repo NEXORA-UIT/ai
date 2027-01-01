@@ -93,7 +93,12 @@ from src.agent.github_tools import (
     validate_read_file_args,
     validate_safe_repo_path,
 )
-from src.agent.models import BoardSummary, CardSummary
+from src.agent.models import (
+    BoardEvidenceSource,
+    BoardSummary,
+    CardSearchResult,
+    CardSummary,
+)
 from src.agent.proposal_tools import (
     MAX_PROPOSALS_PER_TURN,
     MAX_SEMANTIC_DEDUP_CANDIDATES,
@@ -234,6 +239,46 @@ def build_default_tool_registry(
                 continue
             else:
                 cards_by_id[card.id] = card
+
+    def _resolve_card_summary_for_evidence(
+        board_id: str, card_id: str, *, fallback_title: str | None = None
+    ) -> CardSummary:
+        with state_lock:
+            cached = detail_cards_by_id.get(card_id) or cards_by_id.get(card_id)
+        if cached is not None:
+            return cached
+        details_fn = getattr(board_provider, "get_card_details", None)
+        if callable(details_fn):
+            try:
+                detail = details_fn(board_id, card_id)
+            except EvidenceScopeError:
+                raise
+            except Exception:
+                detail = None
+            if detail is not None:
+                check_board_scope(detail.board_id, board_id)
+                resolved = CardSummary(
+                    id=detail.id,
+                    title=detail.title,
+                    priority=detail.priority,
+                    status_group=detail.status_group,
+                    list_name=detail.list_name,
+                    due_date=detail.due_date,
+                    is_overdue=detail.is_overdue,
+                    card_key=detail.card_key,
+                    list_id=detail.list_id,
+                    updated_at=detail.updated_at,
+                )
+                with state_lock:
+                    _record_cards((resolved,), from_detail=True)
+                return resolved
+        return CardSummary(
+            id=card_id,
+            title=fallback_title or f"Card {card_id[:8]}",
+            priority="UNKNOWN",
+            status_group="UNKNOWN",
+            list_name="Unknown",
+        )
 
     def _handle_doc_search(
         ctx: RequestContext, args: str, lim: Limits
@@ -392,13 +437,37 @@ def build_default_tool_registry(
                         raise
                     except Exception:
                         activity_err = "Could not load activity logs for this card."
-                return ToolExecutionResult(
-                    content=format_card_comments_and_activity(
-                        comments_res,
-                        activity_res,
-                        comments_error=comments_err,
-                        activity_error=activity_err,
+                if comments_res is None and activity_res is None:
+                    return ToolExecutionResult(
+                        content=format_card_comments_and_activity(
+                            None,
+                            None,
+                            comments_error=comments_err,
+                            activity_error=activity_err,
+                        )
                     )
+                card_summary = _resolve_card_summary_for_evidence(
+                    ctx.board_id, parsed["card_id"]
+                )
+                def _fmt_discussion(
+                    lbls: Sequence[str],
+                    cr=comments_res,
+                    ar=activity_res,
+                    ce=comments_err,
+                    ae=activity_err,
+                ) -> str:
+                    return format_card_comments_and_activity(
+                        cr,
+                        ar,
+                        card_label=(lbls[0] if lbls else None),
+                        comments_error=ce,
+                        activity_error=ae,
+                    )
+
+                return ToolExecutionResult(
+                    evidence_cards=(card_summary,),
+                    card_search_result=CardSearchResult((card_summary,), 1, False),
+                    card_formatter=_fmt_discussion,
                 )
 
             registry.register(
@@ -423,7 +492,15 @@ def build_default_tool_registry(
                         content="Board playbook could not be loaded right now."
                     )
                 check_board_scope(playbook.board_id, ctx.board_id)
-                return ToolExecutionResult(content=format_board_playbook(playbook))
+                pb_title = f"Board Playbook ({playbook.playbook_template or 'custom'})"
+                return ToolExecutionResult(
+                    evidence_board_sources=(
+                        BoardEvidenceSource("playbook", playbook.board_id, pb_title),
+                    ),
+                    board_source_formatter=lambda lbls, pb=playbook: (
+                        format_board_playbook(pb, label=(lbls[0] if lbls else None))
+                    ),
+                )
 
             registry.register(
                 BOARD_PLAYBOOK_TOOL_NAME,
@@ -505,10 +582,28 @@ def build_default_tool_registry(
                     return ToolExecutionResult(
                         content="Attachment content could not be read right now."
                     )
-                return ToolExecutionResult(
-                    content=format_card_attachment_result(
-                        att.file_name, text, truncated=truncated
+                card_summary = _resolve_card_summary_for_evidence(
+                    ctx.board_id,
+                    parsed["card_id"],
+                    fallback_title=att.file_name,
+                )
+                def _fmt_attachment(
+                    lbls: Sequence[str],
+                    fn=att.file_name,
+                    body=text,
+                    tr=truncated,
+                ) -> str:
+                    return format_card_attachment_result(
+                        fn,
+                        body,
+                        truncated=tr,
+                        card_label=(lbls[0] if lbls else None),
                     )
+
+                return ToolExecutionResult(
+                    evidence_cards=(card_summary,),
+                    card_search_result=CardSearchResult((card_summary,), 1, False),
+                    card_formatter=_fmt_attachment,
                 )
 
             registry.register(

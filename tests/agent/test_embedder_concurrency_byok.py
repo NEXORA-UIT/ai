@@ -468,3 +468,144 @@ def test_meta_question_with_history_answers_without_tool_required() -> None:
         )
         assert res.status == "answered"
         assert "Sprint 1" in (res.answer or "")
+
+
+def test_standalone_comments_playbook_and_attachment_register_board_evidence() -> None:
+    from src.agent.runner import ToolCall
+
+    class _TextAttachmentProvider(_RichBoardProvider):
+        def read_card_attachment_bytes(
+            self,
+            board_id: str,
+            card_id: str,
+            attachment_id: str,
+            *,
+            max_bytes=5 * 1024 * 1024,
+            allowed_extensions=None,
+        ):
+            return CardAttachmentContent("notes.txt", "text/plain", b"Spec notes body")
+
+    class _OneShotToolModel:
+        def __init__(self, tool_name: str, tool_args: dict, final_text: str) -> None:
+            self.tool_name = tool_name
+            self.tool_args = tool_args
+            self.final_text = final_text
+            self.turn = 0
+
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            self.turn += 1
+            if self.turn == 1:
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall("tc-1", self.tool_name, json.dumps(self.tool_args)),
+                    )
+                )
+            return ModelReply(text=self.final_text)
+
+    provider = _TextAttachmentProvider()
+    reg = build_default_tool_registry(
+        retriever=MagicMock(), board_provider=provider, user_role="PM"
+    )
+
+    # 1. Standalone get_card_comments_and_activity registers [C1].
+    res_comments = chat_with_agent(
+        f"Read comments on {CARD_ID}",
+        BOARD_ID,
+        model=_OneShotToolModel(
+            "get_card_comments_and_activity",
+            {"card_id": CARD_ID},
+            "Checked card discussion [C1].",
+        ),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        user_role="PM",
+    )
+    assert res_comments.status == "answered"
+    assert [r.label for r in res_comments.referenced_cards] == ["[C1]"]
+    assert res_comments.referenced_cards[0].card_id == CARD_ID
+
+    # Fabricated [C2] after standalone comments tool must be rejected.
+    res_bad_card = chat_with_agent(
+        f"Read comments on {CARD_ID}",
+        BOARD_ID,
+        model=_OneShotToolModel(
+            "get_card_comments_and_activity",
+            {"card_id": CARD_ID},
+            "Wrong label [C2].",
+        ),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        user_role="PM",
+    )
+    assert res_bad_card.status == "invalid_citation"
+
+    # 2. Standalone read_card_attachment registers [C1].
+    res_att = chat_with_agent(
+        f"Read attachment {ATTACH_ID} on {CARD_ID}",
+        BOARD_ID,
+        model=_OneShotToolModel(
+            "read_card_attachment",
+            {"card_id": CARD_ID, "attachment_id": ATTACH_ID},
+            "Summary from attachment [C1].",
+        ),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        user_role="PM",
+    )
+    assert res_att.status == "answered"
+    assert [r.label for r in res_att.referenced_cards] == ["[C1]"]
+    assert res_att.referenced_cards[0].card_id == CARD_ID
+
+    # 3. Standalone get_board_playbook registers [B1] without fake doc citations.
+    res_pb = chat_with_agent(
+        "Read the board playbook",
+        BOARD_ID,
+        model=_OneShotToolModel(
+            "get_board_playbook",
+            {},
+            "Follow Scrum guidelines [B1].",
+        ),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        user_role="PM",
+    )
+    assert res_pb.status == "answered"
+    assert res_pb.citations == ()
+    assert [r.label for r in res_pb.board_references] == ["[B1]"]
+    assert res_pb.board_references[0].board_id == BOARD_ID
+    assert res_pb.board_references[0].key == "playbook"
+
+    res_bad_pb = chat_with_agent(
+        "Read the board playbook",
+        BOARD_ID,
+        model=_OneShotToolModel(
+            "get_board_playbook",
+            {},
+            "Fabricated playbook label [B2].",
+        ),
+        retriever=MagicMock(),
+        tool_registry=reg,
+        user_role="PM",
+    )
+    assert res_bad_pb.status == "invalid_citation"
+
+
+def test_comments_activity_does_not_register_evidence_when_both_calls_fail() -> None:
+    class _FailingCommentsActivity(_RichBoardProvider):
+        def get_card_comments(self, board_id, card_id, *, limit=30, offset=0):
+            raise RuntimeError("boom")
+
+        def get_card_activity(self, board_id, card_id, *, limit=30, offset=0):
+            raise RuntimeError("boom")
+
+    reg = build_default_tool_registry(
+        retriever=MagicMock(),
+        board_provider=_FailingCommentsActivity(),
+        user_role="PM",
+    )
+    ctx = RequestContext(request_id="req-fail", board_id=BOARD_ID)
+    lim = Limits(max_model_calls=12, max_tool_calls=10)
+    out = reg.execute(
+        "get_card_comments_and_activity", json.dumps({"card_id": CARD_ID}), ctx, lim
+    )
+    assert out.evidence_cards == ()
