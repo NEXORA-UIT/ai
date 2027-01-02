@@ -11,6 +11,7 @@ from src.api.agent import router as agent_router
 from src.api.answers import router as answers_router
 from src.api.documents import router as documents_router
 from src.api.search import router as search_router
+from src.api.wiki import router as wiki_router
 from src.embedding.runtime import close_default_embedder, get_default_embedder
 from src.persistence.postgres import close_all_pools
 
@@ -36,6 +37,7 @@ def create_app() -> FastAPI:
     app.include_router(search_router)
     app.include_router(answers_router)
     app.include_router(agent_router)
+    app.include_router(wiki_router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
