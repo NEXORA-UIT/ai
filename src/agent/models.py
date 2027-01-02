@@ -34,6 +34,7 @@ class CardSummary:
     card_key: str | None = None
     list_id: str | None = None
     updated_at: str | None = None
+    is_placeholder: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -609,3 +609,84 @@ def test_comments_activity_does_not_register_evidence_when_both_calls_fail() -> 
         "get_card_comments_and_activity", json.dumps({"card_id": CARD_ID}), ctx, lim
     )
     assert out.evidence_cards == ()
+
+
+def test_attachment_placeholder_title_upgrades_when_real_card_arrives() -> None:
+    from src.agent.runner import ToolCall
+
+    class _FlakyDetailsProvider(_RichBoardProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_details = True
+
+        def get_card_details(self, board_id: str, card_id: str) -> CardDetail:
+            if self.fail_details:
+                self.fail_details = False
+                raise RuntimeError("transient timeout")
+            return super().get_card_details(board_id, card_id)
+
+        def read_card_attachment_bytes(
+            self,
+            board_id: str,
+            card_id: str,
+            attachment_id: str,
+            *,
+            max_bytes=5 * 1024 * 1024,
+            allowed_extensions=None,
+        ):
+            return CardAttachmentContent("notes.txt", "text/plain", b"Spec notes body")
+
+    class _SequentialToolModel:
+        def __init__(self, followup_tool: str, followup_args: dict) -> None:
+            self.followup_tool = followup_tool
+            self.followup_args = followup_args
+            self.turn = 0
+
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            self.turn += 1
+            if self.turn == 1:
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall(
+                            "tc-att",
+                            "read_card_attachment",
+                            json.dumps(
+                                {"card_id": CARD_ID, "attachment_id": ATTACH_ID}
+                            ),
+                        ),
+                    )
+                )
+            if self.turn == 2:
+                return ModelReply(
+                    tool_calls=(
+                        ToolCall(
+                            "tc-real",
+                            self.followup_tool,
+                            json.dumps(self.followup_args),
+                        ),
+                    )
+                )
+            return ModelReply(text="Reviewed attachment and card [C1].")
+
+    for followup_tool, followup_args in (
+        ("get_card_details", {"card_id": CARD_ID}),
+        ("search_board_cards", {"query": "alpha"}),
+    ):
+        reg = build_default_tool_registry(
+            retriever=MagicMock(),
+            board_provider=_FlakyDetailsProvider(),
+            user_role="PM",
+        )
+        res = chat_with_agent(
+            f"Read attachment {ATTACH_ID} and verify card {CARD_ID}",
+            BOARD_ID,
+            model=_SequentialToolModel(followup_tool, followup_args),
+            retriever=MagicMock(),
+            tool_registry=reg,
+            user_role="PM",
+        )
+        assert res.status == "answered"
+        assert len(res.referenced_cards) == 1
+        assert res.referenced_cards[0].label == "[C1]"
+        assert res.referenced_cards[0].card_id == CARD_ID
+        assert res.referenced_cards[0].title == "Existing card alpha"

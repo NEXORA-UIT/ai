@@ -278,6 +278,7 @@ def build_default_tool_registry(
             priority="UNKNOWN",
             status_group="UNKNOWN",
             list_name="Unknown",
+            is_placeholder=True,
         )
 
     def _handle_doc_search(
@@ -1291,6 +1292,15 @@ def serialize_run_result_payload(
                 "title": r.title,
             }
             for r in result.github_references
+        ],
+        "board_references": [
+            {
+                "label": r.label,
+                "key": r.key,
+                "board_id": r.board_id,
+                "title": r.title,
+            }
+            for r in result.board_references
         ],
         "proposed_actions": [action.to_dict() for action in result.proposed_actions],
     }

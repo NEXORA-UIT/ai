@@ -26,6 +26,7 @@ from src.api.config import (
 )
 from src.api.maintenance import raise_index_http_error
 from src.api.schemas import (
+    AgentBoardReference,
     AgentCardReference,
     AgentChatRequest,
     AgentChatResponse,
@@ -217,6 +218,15 @@ def agent_board_chat(request: AgentChatRequest) -> AgentChatResponse:
                 title=ref.title,
             )
             for ref in result.github_references
+        ],
+        board_references=[
+            AgentBoardReference(
+                label=ref.label,
+                key=ref.key,
+                board_id=ref.board_id,
+                title=ref.title,
+            )
+            for ref in result.board_references
         ],
         proposed_actions=[
             AgentProposedAction(**action.to_dict())

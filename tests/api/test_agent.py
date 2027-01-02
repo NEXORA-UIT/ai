@@ -221,6 +221,41 @@ def test_agent_chat_with_board_summary_response(monkeypatch):
     assert data["citations"] == []
     assert data["referenced_cards"] == []
     assert data["github_references"] == []
+    assert data["board_references"] == []
+
+
+def test_agent_chat_maps_board_references(monkeypatch):
+    from src.agent.runner import BoardSourceReference
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+    run_result = RunResult(
+        request_id="req-pb",
+        status="answered",
+        reason_code="answered",
+        answer="Follow the Scrum playbook rules [B1].",
+        board_references=(
+            BoardSourceReference(
+                label="[B1]",
+                key="playbook",
+                board_id=BOARD_ID,
+                title="Board Playbook (SCRUM)",
+            ),
+        ),
+    )
+
+    with patch("src.api.agent.chat_with_agent", return_value=run_result):
+        with TestClient(create_app()) as client:
+            res = _post(client, question="What are the board rules?")
+
+    assert res.status_code == 200
+    assert res.json()["board_references"] == [
+        {
+            "label": "[B1]",
+            "key": "playbook",
+            "board_id": BOARD_ID,
+            "title": "Board Playbook (SCRUM)",
+        }
+    ]
 
 
 def test_agent_chat_forwards_github_enabled_and_maps_github_references(monkeypatch):

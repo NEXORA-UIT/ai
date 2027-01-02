@@ -516,8 +516,13 @@ class _RequestEvidence:
                 pending_cards.append((label, card))
                 cards[card.id] = card
             else:
-                # Duplicates keep the label and snapshot already seen by the model.
-                cards[card.id] = self._card_sources[card.id]
+                cached = self._card_sources[card.id]
+                if cached.is_placeholder and not card.is_placeholder:
+                    pending_cards.append((label, card))
+                    cards[card.id] = card
+                else:
+                    # Duplicates keep the label and snapshot already seen by the model.
+                    cards[card.id] = cached
             labels.append(f"[{label}]")
         if card_formatter is not None:
             content = card_formatter(labels)

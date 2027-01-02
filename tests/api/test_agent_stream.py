@@ -251,3 +251,57 @@ def test_agent_chat_stream_midstream_error_and_validation(monkeypatch) -> None:
     assert [name for name, _ in events] == ["start", "delta", "error"]
     assert events[-1][1]["reason_code"] == "invalid_citation"
     assert bad.status_code == 422
+
+
+def test_agent_chat_stream_done_event_includes_board_references(monkeypatch) -> None:
+    from src.agent.runner import BoardSourceReference
+    from src.agent.service import serialize_run_result_payload
+
+    monkeypatch.setenv("AI_SERVICE_API_KEY", API_KEY)
+
+    def fake_stream(question, board_id, *, on_event, cancel_event=None, **kwargs):
+        result = RunResult(
+            request_id="req-stream-b1",
+            status="answered",
+            reason_code="answered",
+            answer="Follow Scrum guidelines [B1].",
+            board_references=(
+                BoardSourceReference(
+                    label="[B1]",
+                    key="playbook",
+                    board_id=str(board_id),
+                    title="Board Playbook (SCRUM)",
+                ),
+            ),
+        )
+        on_event("start", {"request_id": result.request_id, "board_id": str(board_id)})
+        on_event(
+            "done",
+            serialize_run_result_payload(
+                result,
+                board_id=str(board_id),
+                question=question,
+                is_persisted=False,
+            ),
+        )
+        return result
+
+    with patch("src.api.agent.stream_chat_with_agent", side_effect=fake_stream):
+        with TestClient(create_app()) as client:
+            res = client.post(
+                "/v1/agent/chat/stream",
+                headers={"Authorization": f"Bearer {API_KEY}"},
+                json={"question": "Show playbook", "board_id": BOARD_ID},
+            )
+
+    assert res.status_code == 200
+    events = _parse_sse(res.text)
+    assert events[-1][0] == "done"
+    assert events[-1][1]["board_references"] == [
+        {
+            "label": "[B1]",
+            "key": "playbook",
+            "board_id": BOARD_ID,
+            "title": "Board Playbook (SCRUM)",
+        }
+    ]
