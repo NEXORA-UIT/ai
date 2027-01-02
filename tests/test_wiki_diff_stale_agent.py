@@ -274,3 +274,25 @@ def test_prompt_frames_sources_and_pr_url_requires_http() -> None:
     assert "<untrusted_merged_prs>" in prompt
     with pytest.raises(ValueError):
         MergedPrInput(number=9, title="Invalid URL", url="javascript:alert(1)")
+
+
+def test_propose_update_skips_llm_when_markdown_exceeds_prompt_cap() -> None:
+    called = False
+
+    def _fail_if_called(_prompt: str, _key: str) -> str:
+        nonlocal called
+        called = True
+        return json.dumps({"summary": "should not run", "proposed_markdown": "# No"})
+
+    huge_markdown = "# Big Doc\n\n" + ("a" * 24_001)
+    res = propose_wiki_update(
+        ProposeWikiUpdateRequest(
+            page_title="Big Doc",
+            current_markdown=huge_markdown,
+            completed_cards=[CompletedCardInput(key="CARD-7", title="Keep notes")],
+        ),
+        llm_fn=_fail_if_called,
+    )
+    assert called is False
+    assert res.used_llm is False
+    assert "#CARD-7" in res.proposed_markdown

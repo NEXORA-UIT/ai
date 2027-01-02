@@ -355,7 +355,9 @@ def propose_wiki_update(
     summary: str | None = None
     used_llm = False
 
-    if llm_fn is not None or api_key is not None:
+    if (llm_fn is not None or api_key is not None) and len(
+        request.current_markdown
+    ) <= _MAX_PROMPT_MARKDOWN_CHARS:
         try:
             prompt = _build_update_prompt(request)
             raw = (
