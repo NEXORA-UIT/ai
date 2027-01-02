@@ -15,6 +15,8 @@ from src.wiki.diff_agent import (
     MergedPrInput,
     ProposeWikiUpdateRequest,
     RecentChangeInput,
+    _build_update_prompt,
+    _deterministic_proposed_markdown,
     check_wiki_staleness,
     propose_wiki_update,
 )
@@ -57,9 +59,7 @@ def test_propose_and_staleness_endpoints_enforce_auth(
         json={
             "page_title": "API Spec",
             "current_markdown": "# API Spec\nInitial notes.\n",
-            "completed_cards": [
-                {"key": "CARD-012", "title": "Add auth middleware"}
-            ],
+            "completed_cards": [{"key": "CARD-012", "title": "Add auth middleware"}],
             "merged_prs": [
                 {
                     "number": 45,
@@ -201,3 +201,76 @@ def test_check_staleness_lexical_and_llm_paths() -> None:
     assert llm_res.used_llm is True
     assert llm_res.is_stale is True
     assert llm_res.confidence == 0.92
+
+
+def test_deterministic_update_preserves_following_sections_and_exact_heading() -> None:
+    request = ProposeWikiUpdateRequest(
+        page_title="Ops",
+        current_markdown=(
+            "# Ops\n## Recent Updates Archive\nHistorical data.\n"
+            "```md\n## Recent Updates\nnot a real section\n```\n"
+            "## Recent Updates\nOld note.\n## Appendix\nCRITICAL RUNBOOK\n"
+        ),
+        completed_cards=[CompletedCardInput(key="CARD-1", title="Deploy automation")],
+    )
+    proposed = _deterministic_proposed_markdown(request)
+    assert "## Recent Updates Archive\nHistorical data." in proposed
+    assert "## Recent Updates\nnot a real section" in proposed
+    assert "CRITICAL RUNBOOK" in proposed
+    assert "#CARD-1: Deploy automation" in proposed
+
+
+def test_staleness_handles_unicode_and_ignores_changes_older_than_page() -> None:
+    fresh = check_wiki_staleness(
+        CheckStalenessRequest(
+            page_title="Hướng dẫn Triển khai Xác thực",
+            page_headings=["Luồng xác thực JWT"],
+            page_updated_at="2025-01-01T00:00:00Z",
+            recent_changes=[
+                RecentChangeInput(
+                    kind="pr",
+                    ref="PR #1",
+                    title="Cập nhật luồng xác thực JWT",
+                    occurred_at="2024-01-01T00:00:00Z",
+                )
+            ],
+        )
+    )
+    assert fresh.is_stale is False
+    stale = check_wiki_staleness(
+        CheckStalenessRequest(
+            page_title="Hướng dẫn Triển khai Xác thực",
+            page_headings=["Luồng xác thực JWT"],
+            page_updated_at="2025-01-01T00:00:00Z",
+            recent_changes=[
+                RecentChangeInput(
+                    kind="pr",
+                    ref="PR #2",
+                    title="Cập nhật luồng xác thực JWT",
+                    occurred_at="2026-01-01T00:00:00Z",
+                )
+            ],
+        )
+    )
+    assert stale.is_stale is True
+    assert stale.suggested_sections == ["Luồng xác thực JWT"]
+
+
+def test_prompt_frames_sources_and_pr_url_requires_http() -> None:
+    request = ProposeWikiUpdateRequest(
+        page_title="Ops",
+        current_markdown="# Ops",
+        merged_prs=[
+            MergedPrInput(
+                number=8,
+                title="Add runbook",
+                summary="Preserve the service notes.",
+                url="https://github.com/example/repo/pull/8",
+            )
+        ],
+    )
+    prompt = _build_update_prompt(request)
+    assert "Preserve the service notes." in prompt
+    assert "<untrusted_merged_prs>" in prompt
+    with pytest.raises(ValueError):
+        MergedPrInput(number=9, title="Invalid URL", url="javascript:alert(1)")
