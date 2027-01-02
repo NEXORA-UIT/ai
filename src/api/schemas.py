@@ -195,6 +195,15 @@ class AgentCardReference(BaseModel):
     title: str
 
 
+class AgentBoardReference(BaseModel):
+    """Verified board-level source reference returned by the Agent."""
+
+    label: str
+    key: str
+    board_id: str
+    title: str
+
+
 class AgentGitHubReference(BaseModel):
     """Verified GitHub source reference returned by the Agent."""
 
@@ -381,6 +390,7 @@ class AgentChatResponse(BaseModel):
     citations: list[AgentCitation] = Field(default_factory=list)
     referenced_cards: list[AgentCardReference] = Field(default_factory=list)
     github_references: list[AgentGitHubReference] = Field(default_factory=list)
+    board_references: list[AgentBoardReference] = Field(default_factory=list)
     proposed_actions: list[AgentProposedAction] = Field(default_factory=list)
     usage: AgentUsageMetrics | None = None
     provider: str | None = None

@@ -99,6 +99,13 @@ _CORPUS_QUERY = f"""
     LIMIT %(corpus_limit)s;
 """
 
+# NOTE (Vietnamese accent-insensitive FTS — docs only, no migration here):
+# Postgres 'simple' config does not fold Vietnamese diacritics, so unaccented
+# queries like "dang nhap" miss indexed "đăng nhập" tokens.
+# Recommended future zero-downtime migration: enable `unaccent`, create an
+# `IMMUTABLE` wrapper `immutable_unaccent(text)`, add a GIN index on
+# `to_tsvector('simple', immutable_unaccent(coalesce(content, '')))`, and
+# fold `tsquery_text` in Python/SQL via the same wrapper.
 _LEXICAL_QUERY = f"""
     SELECT {_SOURCE_COLUMNS},
            ts_rank_cd(

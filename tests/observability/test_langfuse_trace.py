@@ -286,3 +286,57 @@ def test_stream_emits_done_before_langfuse_trace_export(monkeypatch) -> None:
     assert result.status == "answered"
     assert timeline[-2:] == ["done", "trace"]
     assert recorded[-1].llm_ttft_ms is not None
+
+
+def test_exports_real_token_usage_attributes_when_present() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    with RuntimeLangfuseTracer(
+        public_key="pk-test",
+        secret_key="sk-test",
+        base_url="https://langfuse.example",
+        transport=httpx.MockTransport(handler),
+    ) as tracer:
+        tracer.record_trace(
+            TraceRecord(
+                request_id="req-tok-1",
+                board_id=BOARD_ID,
+                route_kind="agent",
+                model="gpt-5-mini",
+                thinking_level="medium",
+                status="answered",
+                citation_count=1,
+                e2e_ms=100.0,
+                prompt_tokens=120,
+                completion_tokens=45,
+                total_tokens=180,
+                thoughts_tokens=15,
+                usage_is_estimated=False,
+            )
+        )
+        tracer.record_trace(_sample_record())
+
+    attrs_with = {
+        a["key"]: a["value"]
+        for a in json.loads(captured[0].content)["resourceSpans"][0]["scopeSpans"][0][
+            "spans"
+        ][0]["attributes"]
+    }
+    assert attrs_with["gen_ai.usage.input_tokens"]["intValue"] == "120"
+    assert attrs_with["gen_ai.usage.output_tokens"]["intValue"] == "45"
+    assert attrs_with["nexora.usage.total_tokens"]["intValue"] == "180"
+    assert attrs_with["nexora.usage.thoughts_tokens"]["intValue"] == "15"
+    assert attrs_with["nexora.usage.is_estimated"]["boolValue"] is False
+
+    attrs_without = {
+        a["key"]: a["value"]
+        for a in json.loads(captured[1].content)["resourceSpans"][0]["scopeSpans"][0][
+            "spans"
+        ][0]["attributes"]
+    }
+    assert "gen_ai.usage.input_tokens" not in attrs_without
+    assert "gen_ai.usage.output_tokens" not in attrs_without

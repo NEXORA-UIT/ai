@@ -44,12 +44,8 @@ def isolated_environment(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "legacy-key-must-not-be-used")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "legacy-key-must-not-be-used")
     monkeypatch.setenv("AI_SERVICE_API_KEY", KEY)
-    from src.agent.groq_model import GroqResponsesModel
     from src.providers.deepseek import client
 
-    monkeypatch.setattr(
-        GroqResponsesModel, "from_env", lambda: pytest.fail("legacy Groq selected")
-    )
     monkeypatch.setattr(
         client,
         "DeepSeekAnswerClient",

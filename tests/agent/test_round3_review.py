@@ -207,17 +207,32 @@ def test_complete_pagination_is_not_flagged_truncated(caplog) -> None:
 
 
 def test_runner_retriever_precheck_failure_runs_no_calls() -> None:
-    from tests.agent.test_groq_model import (
-        FakeRetriever,
-        Wire,
-        completed,
-        execute,
-        function_call,
-    )
+    from src.agent.runner import Limits, ModelReply, RequestContext, ToolCall, run
 
-    retriever = FakeRetriever()
-    result = execute(
-        Wire(completed(function_call(), function_call("call_2"))), retriever
+    class _FakeRetriever:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def search(self, query: str, *, board_id: str, top_k: int):
+            self.calls.append(query)
+            return ()
+
+    class _RepeatedQueryModel:
+        def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+            return ModelReply(
+                tool_calls=(
+                    ToolCall("call_1", "search_board_documents", '{"query": "same"}'),
+                    ToolCall("call_2", "search_board_documents", '{"query": "same"}'),
+                )
+            )
+
+    retriever = _FakeRetriever()
+    result = run(
+        "question",
+        context=RequestContext("req-r3", "11111111-1111-4111-8111-111111111111"),
+        model=_RepeatedQueryModel(),
+        retriever=retriever,
+        limits=Limits(max_corrections=0),
     )
     assert result.reason_code == "repeated_query"
     assert retriever.calls == []

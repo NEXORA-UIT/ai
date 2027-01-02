@@ -3,7 +3,6 @@
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-from src.agent.groq_model import GroqResponsesModel
 from src.agent.retriever import HybridSearchRetriever
 from src.agent.runner import (
     Citation,
@@ -35,7 +34,6 @@ __all__ = [
     "AgentModelConfigurationError",
     "Citation",
     "EvidenceChunk",
-    "GroqResponsesModel",
     "HybridSearchRetriever",
     "Limits",
     "Message",

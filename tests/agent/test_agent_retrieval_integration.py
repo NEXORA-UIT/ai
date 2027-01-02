@@ -1,4 +1,4 @@
-"""Integration test connecting GroqResponsesModel, Runner, and Retriever."""
+"""Integration test connecting a scripted Model, Runner, and Retriever."""
 
 from __future__ import annotations
 
@@ -6,11 +6,8 @@ import json
 from unittest.mock import patch
 from uuid import UUID
 
-import httpx
-
-from src.agent.groq_model import GroqResponsesModel
 from src.agent.retriever import HybridSearchRetriever
-from src.agent.runner import RequestContext, run
+from src.agent.runner import ModelReply, RequestContext, ToolCall, run
 from src.retrieval.schemas import SearchChunk, SearchResult
 
 BOARD_ID = "11111111-1111-4111-8111-111111111111"
@@ -18,64 +15,33 @@ DOC_ID = "22222222-2222-4222-8222-222222222222"
 CHUNK_ID = "33333333-3333-4333-8333-333333333333"
 
 
+class _ScriptedModel:
+    def __init__(self) -> None:
+        self.turn = 0
+
+    def complete(self, messages, *, tools=None, tool=None, timeout_seconds=30.0):
+        self.turn += 1
+        if self.turn == 1:
+            return ModelReply(
+                tool_calls=(
+                    ToolCall(
+                        "call_abc123",
+                        "search_board_documents",
+                        json.dumps({"query": "leave policy"}),
+                    ),
+                )
+            )
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        assert len(tool_msgs) == 1
+        assert tool_msgs[0].tool_call_id == "call_abc123"
+        assert "[S1]" in tool_msgs[0].content
+        return ModelReply(
+            text="According to the leave policy, employees have 12 days off [S1]."
+        )
+
+
 def test_agent_tool_calling_retrieval_e2e_flow():
     """Verify full loop: question -> model tool call -> retrieval -> grounded answer."""
-    turn_counter = 0
-
-    def mock_transport_handler(request: httpx.Request) -> httpx.Response:
-        nonlocal turn_counter
-        payload = json.loads(request.content)
-        turn_counter += 1
-
-        if turn_counter == 1:
-            body = {
-                "status": "completed",
-                "output": [
-                    {
-                        "type": "function_call",
-                        "call_id": "call_abc123",
-                        "name": "search_board_documents",
-                        "arguments": json.dumps({"query": "leave policy"}),
-                    }
-                ],
-            }
-        else:
-            inputs = payload.get("input", [])
-            tool_outputs = [
-                item for item in inputs if item.get("type") == "function_call_output"
-            ]
-            assert len(tool_outputs) == 1
-            assert tool_outputs[0]["call_id"] == "call_abc123"
-            assert "[S1]" in tool_outputs[0]["output"]
-
-            answer_text = (
-                "According to the leave policy, employees have 12 days off [S1]."
-            )
-            body = {
-                "status": "completed",
-                "output": [
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": answer_text,
-                            }
-                        ],
-                    }
-                ],
-            }
-
-        return httpx.Response(200, json=body)
-
-    mock_transport = httpx.MockTransport(mock_transport_handler)
-    model = GroqResponsesModel(
-        model="openai/gpt-oss-20b",
-        api_key="mock-key",
-        transport=mock_transport,
-    )
-
     fake_search_result = SearchResult(
         question="leave policy",
         board_id=BOARD_ID,
@@ -105,7 +71,7 @@ def test_agent_tool_calling_retrieval_e2e_flow():
         result = run(
             "What is the leave policy?",
             context=context,
-            model=model,
+            model=_ScriptedModel(),
             retriever=retriever,
         )
 

@@ -12,6 +12,12 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+from src.agent.attachment_tools import (
+    ALLOWED_ATTACHMENT_EXTENSIONS,
+    MAX_ATTACHMENT_BYTES,
+    extract_attachment_text,
+    validate_attachment_extension,
+)
 from src.agent.board_context_provider import (
     BoardContextProvider,
     BoardContextToolError,
@@ -29,13 +35,32 @@ from src.agent.board_context_tools import (
 )
 from src.agent.board_provider import BoardDataProvider
 from src.agent.board_tools import (
+    BOARD_PLAYBOOK_TOOL_NAME,
+    CARD_COMMENTS_ACTIVITY_TOOL_NAME,
+    CARD_DETAILS_TOOL_NAME,
+    READ_CARD_ATTACHMENT_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SUMMARY_TOOL_NAME,
+    UPCOMING_DEADLINES_TOOL_NAME,
+    board_playbook_tool_schema,
+    card_comments_activity_tool_schema,
+    card_details_tool_schema,
+    format_board_playbook,
     format_board_summary,
+    format_card_attachment_result,
+    format_card_comments_and_activity,
+    format_card_details,
+    read_card_attachment_tool_schema,
     search_cards_tool_schema,
     summary_tool_schema,
+    upcoming_deadlines_tool_schema,
+    validate_board_playbook_args,
+    validate_card_comments_activity_args,
+    validate_card_details_args,
+    validate_read_card_attachment_args,
     validate_search_cards_args,
     validate_summary_args,
+    validate_upcoming_deadlines_args,
 )
 from src.agent.github_provider import (
     GitHubDataProvider,
@@ -45,6 +70,7 @@ from src.agent.github_provider import (
 from src.agent.github_tools import (
     GITHUB_ACTIVITY_TOOL_NAME,
     GITHUB_OVERVIEW_TOOL_NAME,
+    GITHUB_PR_DIFF_TOOL_NAME,
     GITHUB_READ_FILE_TOOL_NAME,
     GitHubEvidence,
     build_repo_overview_url,
@@ -52,19 +78,27 @@ from src.agent.github_tools import (
     format_activity_result,
     format_file_slice,
     format_github_tool_error,
+    format_pr_diff,
     format_repo_overview,
     github_activity_tool_schema,
     github_overview_tool_schema,
+    github_pr_diff_tool_schema,
     github_read_file_tool_schema,
     redact_secrets,
     resolve_allowed_repo,
     sanitize_github_url,
     validate_activity_args,
     validate_overview_args,
+    validate_pr_diff_args,
     validate_read_file_args,
     validate_safe_repo_path,
 )
-from src.agent.models import BoardSummary, CardSummary
+from src.agent.models import (
+    BoardEvidenceSource,
+    BoardSummary,
+    CardSearchResult,
+    CardSummary,
+)
 from src.agent.proposal_tools import (
     MAX_PROPOSALS_PER_TURN,
     MAX_SEMANTIC_DEDUP_CANDIDATES,
@@ -168,8 +202,10 @@ def build_default_tool_registry(
 ) -> ToolRegistry:
     registry = ToolRegistry()
     state_lock = threading.Lock()
+    embed_cond = threading.Condition(state_lock)
     summary_cache: list[BoardSummary] = []
     cards_by_id: dict[str, CardSummary] = {}
+    detail_cards_by_id: dict[str, CardSummary] = {}
     cards_fetched = False  # a fetch was attempted (possibly truncated)
     embedder_disabled = False
     embedding_in_progress = False
@@ -178,9 +214,72 @@ def build_default_tool_registry(
     proposed_cards: list[CardSummary] = []
     embedding_cache: dict[str, Sequence[float]] = {}
 
-    def _record_cards(cards: Sequence[CardSummary]) -> None:
+    def _fetch_board_labels_for_role(board_id: str):
+        if user_role not in _PROPOSAL_ROLES:
+            return ()
+        get_labels_fn = getattr(board_provider, "get_board_labels", None)
+        if not callable(get_labels_fn):
+            return ()
+        try:
+            return tuple(get_labels_fn(board_id))
+        except EvidenceScopeError:
+            raise
+        except Exception:
+            return ()
+
+    def _record_cards(
+        cards: Sequence[CardSummary], *, from_detail: bool = False
+    ) -> None:
         for card in cards:
-            cards_by_id[card.id] = card
+            if from_detail:
+                detail_cards_by_id[card.id] = card
+                cards_by_id[card.id] = card
+            elif card.id in detail_cards_by_id:
+                # Keep the OCC version the model inspected via get_card_details.
+                continue
+            else:
+                cards_by_id[card.id] = card
+
+    def _resolve_card_summary_for_evidence(
+        board_id: str, card_id: str, *, fallback_title: str | None = None
+    ) -> CardSummary:
+        with state_lock:
+            cached = detail_cards_by_id.get(card_id) or cards_by_id.get(card_id)
+        if cached is not None:
+            return cached
+        details_fn = getattr(board_provider, "get_card_details", None)
+        if callable(details_fn):
+            try:
+                detail = details_fn(board_id, card_id)
+            except EvidenceScopeError:
+                raise
+            except Exception:
+                detail = None
+            if detail is not None:
+                check_board_scope(detail.board_id, board_id)
+                resolved = CardSummary(
+                    id=detail.id,
+                    title=detail.title,
+                    priority=detail.priority,
+                    status_group=detail.status_group,
+                    list_name=detail.list_name,
+                    due_date=detail.due_date,
+                    is_overdue=detail.is_overdue,
+                    card_key=detail.card_key,
+                    list_id=detail.list_id,
+                    updated_at=detail.updated_at,
+                )
+                with state_lock:
+                    _record_cards((resolved,), from_detail=True)
+                return resolved
+        return CardSummary(
+            id=card_id,
+            title=fallback_title or f"Card {card_id[:8]}",
+            priority="UNKNOWN",
+            status_group="UNKNOWN",
+            list_name="Unknown",
+            is_placeholder=True,
+        )
 
     def _handle_doc_search(
         ctx: RequestContext, args: str, lim: Limits
@@ -212,7 +311,9 @@ def build_default_tool_registry(
                 summary_cache.append(scoped)
             return ToolExecutionResult(
                 content=format_board_summary(
-                    scoped, include_ids=(user_role in _PROPOSAL_ROLES)
+                    scoped,
+                    include_ids=(user_role in _PROPOSAL_ROLES),
+                    board_labels=_fetch_board_labels_for_role(ctx.board_id),
                 )
             )
 
@@ -249,6 +350,268 @@ def build_default_tool_registry(
             lambda lim: search_cards_tool_schema(lim.max_query_chars),
             _handle_card_search,
         )
+
+        get_details_fn = getattr(board_provider, "get_card_details", None)
+        if callable(get_details_fn):
+
+            def _handle_card_details(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                parsed = validate_card_details_args(args)
+                try:
+                    detail = get_details_fn(ctx.board_id, parsed["card_id"])
+                except EvidenceScopeError:
+                    raise
+                except ValueError:
+                    return ToolExecutionResult(
+                        content="Requested card was not found on this Board.",
+                        is_empty_result=True,
+                    )
+                except Exception:
+                    return ToolExecutionResult(
+                        content="Card details could not be loaded right now."
+                    )
+                check_board_scope(detail.board_id, ctx.board_id)
+                card_summary = CardSummary(
+                    id=detail.id,
+                    title=detail.title,
+                    priority=detail.priority,
+                    status_group=detail.status_group,
+                    list_name=detail.list_name,
+                    due_date=detail.due_date,
+                    is_overdue=detail.is_overdue,
+                    card_key=detail.card_key,
+                    list_id=detail.list_id,
+                    updated_at=detail.updated_at,
+                )
+                with state_lock:
+                    _record_cards((card_summary,), from_detail=True)
+                labels = _fetch_board_labels_for_role(ctx.board_id)
+                include_ids = user_role in _PROPOSAL_ROLES
+                return ToolExecutionResult(
+                    evidence_cards=(card_summary,),
+                    card_formatter=lambda lbls, d=detail, bl=labels, inc=include_ids: (
+                        format_card_details(
+                            d,
+                            label=lbls[0] if lbls else "[C1]",
+                            include_ids=inc,
+                            board_labels=bl,
+                        )
+                    ),
+                )
+
+            registry.register(
+                CARD_DETAILS_TOOL_NAME,
+                lambda lim: card_details_tool_schema(),
+                _handle_card_details,
+            )
+
+        get_comments_fn = getattr(board_provider, "get_card_comments", None)
+        get_activity_fn = getattr(board_provider, "get_card_activity", None)
+        if callable(get_comments_fn) or callable(get_activity_fn):
+
+            def _handle_card_comments_activity(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                parsed = validate_card_comments_activity_args(args)
+                comments_res = None
+                activity_res = None
+                comments_err = None
+                activity_err = None
+                if callable(get_comments_fn):
+                    try:
+                        comments_res = get_comments_fn(
+                            ctx.board_id, parsed["card_id"], limit=parsed["limit"]
+                        )
+                        check_board_scope(comments_res.board_id, ctx.board_id)
+                    except EvidenceScopeError:
+                        raise
+                    except Exception:
+                        comments_err = "Could not load comments for this card."
+                if callable(get_activity_fn):
+                    try:
+                        activity_res = get_activity_fn(
+                            ctx.board_id, parsed["card_id"], limit=parsed["limit"]
+                        )
+                        check_board_scope(activity_res.board_id, ctx.board_id)
+                    except EvidenceScopeError:
+                        raise
+                    except Exception:
+                        activity_err = "Could not load activity logs for this card."
+                if comments_res is None and activity_res is None:
+                    return ToolExecutionResult(
+                        content=format_card_comments_and_activity(
+                            None,
+                            None,
+                            comments_error=comments_err,
+                            activity_error=activity_err,
+                        )
+                    )
+                card_summary = _resolve_card_summary_for_evidence(
+                    ctx.board_id, parsed["card_id"]
+                )
+                def _fmt_discussion(
+                    lbls: Sequence[str],
+                    cr=comments_res,
+                    ar=activity_res,
+                    ce=comments_err,
+                    ae=activity_err,
+                ) -> str:
+                    return format_card_comments_and_activity(
+                        cr,
+                        ar,
+                        card_label=(lbls[0] if lbls else None),
+                        comments_error=ce,
+                        activity_error=ae,
+                    )
+
+                return ToolExecutionResult(
+                    evidence_cards=(card_summary,),
+                    card_search_result=CardSearchResult((card_summary,), 1, False),
+                    card_formatter=_fmt_discussion,
+                )
+
+            registry.register(
+                CARD_COMMENTS_ACTIVITY_TOOL_NAME,
+                lambda lim: card_comments_activity_tool_schema(),
+                _handle_card_comments_activity,
+            )
+
+        get_playbook_fn = getattr(board_provider, "get_board_playbook", None)
+        if callable(get_playbook_fn):
+
+            def _handle_board_playbook(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                validate_board_playbook_args(args)
+                try:
+                    playbook = get_playbook_fn(ctx.board_id)
+                except EvidenceScopeError:
+                    raise
+                except Exception:
+                    return ToolExecutionResult(
+                        content="Board playbook could not be loaded right now."
+                    )
+                check_board_scope(playbook.board_id, ctx.board_id)
+                pb_title = f"Board Playbook ({playbook.playbook_template or 'custom'})"
+                return ToolExecutionResult(
+                    evidence_board_sources=(
+                        BoardEvidenceSource("playbook", playbook.board_id, pb_title),
+                    ),
+                    board_source_formatter=lambda lbls, pb=playbook: (
+                        format_board_playbook(pb, label=(lbls[0] if lbls else None))
+                    ),
+                )
+
+            registry.register(
+                BOARD_PLAYBOOK_TOOL_NAME,
+                lambda lim: board_playbook_tool_schema(),
+                _handle_board_playbook,
+            )
+
+        search_cards_fn = getattr(board_provider, "search_board_cards", None)
+        supports_dates = False
+        if callable(search_cards_fn):
+            sig_search = inspect.signature(search_cards_fn)
+            supports_dates = (
+                "due_from" in sig_search.parameters
+                and "due_to" in sig_search.parameters
+            )
+        if supports_dates:
+
+            def _handle_upcoming_deadlines(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                parsed = validate_upcoming_deadlines_args(args)
+                res = board_provider.search_board_cards(
+                    ctx.board_id,
+                    status_group=parsed["status_group"],
+                    due_from=parsed["from_date"],
+                    due_to=parsed["to_date"],
+                    limit=50,
+                )
+                with state_lock:
+                    _record_cards(res.cards)
+                return ToolExecutionResult(
+                    evidence_cards=res.cards,
+                    is_empty_result=res.total_count == 0,
+                    card_search_result=res,
+                )
+
+            registry.register(
+                UPCOMING_DEADLINES_TOOL_NAME,
+                lambda lim: upcoming_deadlines_tool_schema(),
+                _handle_upcoming_deadlines,
+            )
+
+        read_att_fn = getattr(board_provider, "read_card_attachment_bytes", None)
+        if callable(read_att_fn):
+
+            def _handle_read_card_attachment(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                parsed = validate_read_card_attachment_args(args)
+                try:
+                    sig_att = inspect.signature(read_att_fn)
+                    if "allowed_extensions" in sig_att.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig_att.parameters.values()
+                    ):
+                        att = read_att_fn(
+                            ctx.board_id,
+                            parsed["card_id"],
+                            parsed["attachment_id"],
+                            max_bytes=MAX_ATTACHMENT_BYTES,
+                            allowed_extensions=ALLOWED_ATTACHMENT_EXTENSIONS,
+                        )
+                    else:
+                        att = read_att_fn(
+                            ctx.board_id,
+                            parsed["card_id"],
+                            parsed["attachment_id"],
+                            max_bytes=MAX_ATTACHMENT_BYTES,
+                        )
+                    validate_attachment_extension(att.file_name)
+                    text, truncated = extract_attachment_text(
+                        att.content_bytes, att.file_name, att.mime_type
+                    )
+                except EvidenceScopeError:
+                    raise
+                except ValueError as exc:
+                    return ToolExecutionResult(content=str(exc))
+                except Exception:
+                    return ToolExecutionResult(
+                        content="Attachment content could not be read right now."
+                    )
+                card_summary = _resolve_card_summary_for_evidence(
+                    ctx.board_id,
+                    parsed["card_id"],
+                    fallback_title=att.file_name,
+                )
+                def _fmt_attachment(
+                    lbls: Sequence[str],
+                    fn=att.file_name,
+                    body=text,
+                    tr=truncated,
+                ) -> str:
+                    return format_card_attachment_result(
+                        fn,
+                        body,
+                        truncated=tr,
+                        card_label=(lbls[0] if lbls else None),
+                    )
+
+                return ToolExecutionResult(
+                    evidence_cards=(card_summary,),
+                    card_search_result=CardSearchResult((card_summary,), 1, False),
+                    card_formatter=_fmt_attachment,
+                )
+
+            registry.register(
+                READ_CARD_ATTACHMENT_TOOL_NAME,
+                lambda lim: read_card_attachment_tool_schema(),
+                _handle_read_card_attachment,
+            )
 
     if board_context_provider is not None:
 
@@ -442,6 +805,50 @@ def build_default_tool_registry(
             _handle_github_activity,
         )
 
+        get_pull_diff_fn = getattr(github_provider, "get_pull_diff", None)
+        if callable(get_pull_diff_fn):
+
+            def _handle_github_pr_diff(
+                ctx: RequestContext, args: str, lim: Limits
+            ) -> ToolExecutionResult:
+                parsed = validate_pr_diff_args(args)
+                try:
+                    if parsed["repo"] is None and len(allowlist) > 1:
+                        names = ", ".join(allowlist)
+                        return ToolExecutionResult(
+                            content=(
+                                "Multiple repositories are connected to this Board. "
+                                f"Specify repo from: {names}"
+                            )
+                        )
+                    repo = resolve_allowed_repo(parsed["repo"], allowlist)
+                    diff = get_pull_diff_fn(
+                        ctx.board_id, parsed["pull_number"], repo=repo
+                    )
+                    check_board_scope(diff.board_id, ctx.board_id)
+                    resolve_allowed_repo(diff.repo, allowlist)
+                except GitHubToolError as exc:
+                    return ToolExecutionResult(content=format_github_tool_error(exc))
+                ev = GitHubEvidence(
+                    repository=diff.repo,
+                    kind="pull_request",
+                    identifier=str(diff.pull_number),
+                    url=sanitize_github_url(diff.url),
+                    title=diff.title,
+                )
+                return ToolExecutionResult(
+                    evidence_github=(ev,),
+                    github_formatter=lambda labels, d=diff: format_pr_diff(
+                        d, labels=labels
+                    ),
+                )
+
+            registry.register(
+                GITHUB_PR_DIFF_TOOL_NAME,
+                lambda lim: github_pr_diff_tool_schema(),
+                _handle_github_pr_diff,
+            )
+
     if user_role in _PROPOSAL_ROLES and (
         board_provider is not None or board_context_provider is not None
     ):
@@ -478,7 +885,21 @@ def build_default_tool_registry(
                 need_summary = (
                     _payload_requests_list(action_type, payload) and not summary_cache
                 )
-                need_cards = not cards_fetched
+                target_card_id = (
+                    payload.get("cardId")
+                    if isinstance(payload.get("cardId"), str)
+                    else None
+                )
+                has_detail_snapshot = bool(
+                    action_type in ("UPDATE_CARD", "ARCHIVE_CARD", "ADD_CARD_COMMENT")
+                    and target_card_id
+                    and target_card_id in detail_cards_by_id
+                )
+                need_cards = (
+                    action_type != "CREATE_QUICK_NOTE"
+                    and not has_detail_snapshot
+                    and not cards_fetched
+                )
                 need_members = (
                     _payload_requests_assignees(action_type, payload)
                     and not members_cache
@@ -566,35 +987,51 @@ def build_default_tool_registry(
                         "assignees."
                     )
 
-            # Pre-embed OUTSIDE state_lock with one short total deadline so a slow
-            # cloud embedder can never stall sibling tool threads.
+            # Pre-embed OUTSIDE state_lock; coordinate concurrent calls via Condition
+            # so a second call waits for cached vectors instead of skipping dedup.
             texts: list[str] = []
-            with state_lock:
-                if (
-                    proposal_embedder is not None
-                    and not embedder_disabled
-                    and not embedding_in_progress
-                ):
-                    known = {
-                        c.id: c for c in (*cards_by_id.values(), *fetched_cards_all)
-                    }
-                    texts = _proposal_embed_texts(
-                        action_type,
-                        payload,
-                        [*known.values(), *proposed_cards],
-                        set(embedding_cache),
-                    )
-                    embedding_in_progress = bool(texts)
+            if proposal_embedder is not None and action_type != "CREATE_QUICK_NOTE":
+                wait_deadline = time.monotonic() + PROPOSAL_EMBED_DEADLINE_SECONDS
+                with embed_cond:
+                    while embedding_in_progress and not embedder_disabled:
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        remaining = wait_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        embed_cond.wait(timeout=min(remaining, 0.1))
+                    if (
+                        not embedder_disabled
+                        and not embedding_in_progress
+                        and (cancel_event is None or not cancel_event.is_set())
+                    ):
+                        known = {
+                            c.id: c for c in (*cards_by_id.values(), *fetched_cards_all)
+                        }
+                        texts = _proposal_embed_texts(
+                            action_type,
+                            payload,
+                            [*known.values(), *proposed_cards],
+                            set(embedding_cache),
+                        )
+                        if texts:
+                            embedding_in_progress = True
 
             if texts:
-                vectors = _embed_with_deadline(proposal_embedder, texts, cancel_event)
-                with state_lock:
-                    embedding_in_progress = False
-                    if vectors is None:
-                        embedder_disabled = True
-                    else:
-                        for text, vec in zip(texts, vectors, strict=True):
-                            embedding_cache[normalize_title_tokens(text)[0]] = vec
+                vectors = None
+                try:
+                    vectors = _embed_with_deadline(
+                        proposal_embedder, texts, cancel_event
+                    )
+                finally:
+                    with embed_cond:
+                        embedding_in_progress = False
+                        if vectors is None:
+                            embedder_disabled = True
+                        else:
+                            for text, vec in zip(texts, vectors, strict=True):
+                                embedding_cache[normalize_title_tokens(text)[0]] = vec
+                        embed_cond.notify_all()
 
             with state_lock:
                 if proposed_count >= MAX_PROPOSALS_PER_TURN:
@@ -856,6 +1293,15 @@ def serialize_run_result_payload(
             }
             for r in result.github_references
         ],
+        "board_references": [
+            {
+                "label": r.label,
+                "key": r.key,
+                "board_id": r.board_id,
+                "title": r.title,
+            }
+            for r in result.board_references
+        ],
         "proposed_actions": [action.to_dict() for action in result.proposed_actions],
     }
     if is_persisted is not None:
@@ -965,12 +1411,18 @@ def _embed_with_deadline(
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _has_platform_embedding_key() -> bool:
+    return bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+
 class _LazyProposalEmbedder:
     """Defer loading the default embedder until semantic dedup actually runs."""
 
     def embed_texts(
         self, texts: Sequence[str], cancel_event: threading.Event, deadline: float
     ):
+        if not _has_platform_embedding_key():
+            return None
         from src.retrieval.dense import get_default_embedder
 
         return get_default_embedder().embed_texts(
@@ -1070,8 +1522,8 @@ def chat_with_agent(
             effective_limits = limits
         elif has_proposal_tools:
             effective_limits = Limits(
-                max_model_calls=10,
-                max_tool_calls=8,
+                max_model_calls=12,
+                max_tool_calls=10,
                 max_corrections=2,
                 max_seconds=60.0,
                 max_chunks=top_k,
@@ -1079,8 +1531,8 @@ def chat_with_agent(
             )
         elif has_extended_profile:
             effective_limits = Limits(
-                max_model_calls=8,
-                max_tool_calls=6,
+                max_model_calls=10,
+                max_tool_calls=8,
                 max_corrections=2,
                 max_seconds=60.0,
                 max_chunks=top_k,
@@ -1098,7 +1550,11 @@ def chat_with_agent(
             effective_proposal_embedder = (
                 proposal_embedder
                 if proposal_embedder is not None
-                else (_LazyProposalEmbedder() if has_proposal_tools else None)
+                else (
+                    _LazyProposalEmbedder()
+                    if has_proposal_tools and _has_platform_embedding_key()
+                    else None
+                )
             )
             active_registry = build_default_tool_registry(
                 retriever=active_retriever,
@@ -1124,9 +1580,7 @@ def chat_with_agent(
                     llm_config
                 )
                 budget_seconds = (
-                    55.0
-                    if (has_proposal_tools or has_extended_profile)
-                    else 30.0
+                    55.0 if (has_proposal_tools or has_extended_profile) else 30.0
                 )
                 owned_llm_session = create_llm_session(
                     clock=clock,
@@ -1230,6 +1684,21 @@ def chat_with_agent(
                 e2e_ms=e2e_ms,
                 question_preview=question.strip(),
                 answer_preview=result.answer,
+                prompt_tokens=(
+                    result.usage.prompt_tokens if result.usage is not None else None
+                ),
+                completion_tokens=(
+                    result.usage.completion_tokens if result.usage is not None else None
+                ),
+                total_tokens=(
+                    result.usage.total_tokens if result.usage is not None else None
+                ),
+                thoughts_tokens=(
+                    result.usage.thoughts_tokens if result.usage is not None else None
+                ),
+                usage_is_estimated=(
+                    result.usage.is_estimated if result.usage is not None else None
+                ),
             )
         )
         return result

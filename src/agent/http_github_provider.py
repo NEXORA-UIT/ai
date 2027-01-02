@@ -14,6 +14,7 @@ from src.agent.github_provider import (
     GitHubActivityResult,
     GitHubDataProvider,
     GitHubFileSlice,
+    GitHubPullDiff,
     GitHubRepoOverview,
     GitHubRepoSummary,
     GitHubToolError,
@@ -291,4 +292,43 @@ class HttpGitHubDataProvider(GitHubDataProvider):
                 str(data["repository"]) if data.get("repository") is not None else None
             ),
             items=items,
+        )
+
+    def get_pull_diff(
+        self,
+        board_id: str,
+        pull_number: int,
+        *,
+        repo: str | None = None,
+    ) -> GitHubPullDiff:
+        if (
+            type(pull_number) is not int
+            or pull_number < 1
+            or pull_number > 2_147_483_647
+        ):
+            raise GitHubToolError(
+                "invalid_arguments", "pull_number must be a positive integer."
+            )
+        params: dict[str, str] = {}
+        if repo is not None:
+            params["repo"] = repo
+        data = self._get(
+            f"/api/v1/internal/boards/{board_id}/github/pulls/{pull_number}/diff",
+            board_id=board_id,
+            params=params or None,
+        )
+        diff_text = data.get("diff_text")
+        if not isinstance(diff_text, str):
+            raise GitHubToolError(
+                "unavailable", "GitHub backend returned an invalid response."
+            )
+        return GitHubPullDiff(
+            board_id=str(data["board_id"]),
+            repo=str(data.get("repo") or repo or ""),
+            pull_number=int(data.get("pull_number", pull_number)),
+            title=str(data.get("title") or ""),
+            state=str(data["state"]) if data.get("state") is not None else None,
+            url=str(data["url"]) if data.get("url") is not None else None,
+            diff_text=diff_text,
+            truncated=bool(data.get("truncated", False)),
         )

@@ -46,6 +46,11 @@ class TraceRecord:
     llm_ttft_ms: float | None = None
     question_preview: str | None = None
     answer_preview: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    thoughts_tokens: int | None = None
+    usage_is_estimated: bool | None = None
 
 
 class RuntimeLangfuseTracer:
@@ -136,6 +141,26 @@ class RuntimeLangfuseTracer:
         if record.llm_ttft_ms is not None:
             attributes.append(
                 _attribute("nexora.llm_ttft_ms", round(record.llm_ttft_ms, 3))
+            )
+        if record.prompt_tokens is not None:
+            attributes.append(
+                _attribute("gen_ai.usage.input_tokens", record.prompt_tokens)
+            )
+        if record.completion_tokens is not None:
+            attributes.append(
+                _attribute("gen_ai.usage.output_tokens", record.completion_tokens)
+            )
+        if record.total_tokens is not None:
+            attributes.append(
+                _attribute("nexora.usage.total_tokens", record.total_tokens)
+            )
+        if record.thoughts_tokens is not None:
+            attributes.append(
+                _attribute("nexora.usage.thoughts_tokens", record.thoughts_tokens)
+            )
+        if record.usage_is_estimated is not None:
+            attributes.append(
+                _attribute("nexora.usage.is_estimated", record.usage_is_estimated)
             )
         if self._capture_text:
             if record.question_preview:

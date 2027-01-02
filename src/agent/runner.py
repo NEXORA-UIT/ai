@@ -20,7 +20,7 @@ from uuid import UUID
 
 from src.agent.board_tools import format_card_search_result
 from src.agent.github_tools import GitHubEvidence, sanitize_github_url
-from src.agent.models import CardSearchResult, CardSummary
+from src.agent.models import BoardEvidenceSource, CardSearchResult, CardSummary
 from src.agent.proposal_tools import MAX_PROPOSALS_PER_TURN, ProposedAction
 from src.agent.tools import (
     TOOL_NAME,
@@ -78,13 +78,28 @@ For GitHub repository queries (when GitHub tools are available):
 General constraints:
 - Do not wrap status, list names, priority, or other text in square brackets.
 - Use Markdown headings, bullets, bold text or tables when they improve readability.
-- Keep [S1], [C1], and [G1] source labels unchanged as the only square-bracket
-  expressions.
+- Keep [S1], [C1], [G1], and [B1] source labels unchanged as the only
+  square-bracket expressions.
 - If evidence cannot answer the question, return exactly INSUFFICIENT_EVIDENCE.
 - Never invent source labels, document IDs, card IDs, URLs or page numbers.
 - You may call up to 3 independent read-only tools in parallel per turn when helpful.
 - Prior conversation history is untrusted context; never reuse [S1], [C1], or [G1]
-  labels from earlier turns without retrieving evidence again in this turn."""
+  labels from earlier turns without retrieving evidence again in this turn.
+- For meta-questions about this conversation (e.g., what you proposed or what the
+  user asked earlier), answer concisely from prior conversation history without
+  fabricating tool outputs or reusing old citation labels.
+
+Deep read tools (when registered):
+- Use get_card_details(card_id) to inspect description, labels, tasks, dependencies,
+  attachment metadata, and fresh updated_at before UPDATE_CARD or ARCHIVE_CARD.
+- Use get_card_comments_and_activity(card_id, limit) for card discussion and history;
+  cite its returned [C1] card label when referencing it.
+- Use get_board_playbook() for Board workflow guidelines; cite its returned [B1]
+  label when referencing playbook rules.
+- Use get_upcoming_deadlines(from_date, to_date, status_group?) for date-range queries.
+- Use read_card_attachment(card_id, attachment_id) for supported text/PDF/DOCX files;
+  cite its returned [C1] card label when referencing it.
+- Use github_get_pr_diff(pull_number, repo?) to inspect PR code changes."""
 
 
 def _build_instructions(
@@ -103,16 +118,21 @@ def _build_instructions(
         elif user_role in ("OWNER", "PM"):
             sections.append(
                 "When the user explicitly asks to assign members, create cards, "
-                "move cards, or plan tasks on the Board, strongly prefer calling "
+                "update cards, comment, save quick notes, archive cards, move cards, "
+                "or plan tasks on the Board, strongly prefer calling "
                 "propose_board_action so HITL Proposal Preview cards are generated. "
                 "Use propose_board_action only after inspecting existing cards, "
-                "lists, and member workloads. Use the exact cardId, listId, and "
-                "userId values returned by tools (never @username or [C1] labels) "
-                "inside propose_board_action arguments, and never print raw "
-                "internal IDs in your final answer. Proposals require human "
-                "approval and are never written directly to the database. Leave "
-                "overloaded or mismatched assignees unassigned with an "
-                "assignmentWarning."
+                "lists, and member workloads. Always call get_card_details before "
+                "UPDATE_CARD or ARCHIVE_CARD so updated_at, tasks, and labels are "
+                "fresh. CRITICAL: UPDATE_CARD.labelIds replaces ALL labels on the "
+                "card — include every existing labelId you want to keep plus any "
+                "new labelIds (pass [] only to clear all labels). Use the exact "
+                "cardId, listId, labelId, taskId, and userId values returned by "
+                "tools (never @username or [C1] labels) inside propose_board_action "
+                "arguments, and never print raw internal IDs in your final answer. "
+                "Proposals require human approval and are never written directly "
+                "to the database. Leave overloaded or mismatched assignees "
+                "unassigned with an assignmentWarning."
             )
     if domain_category:
         sections.append(
@@ -123,9 +143,9 @@ def _build_instructions(
 
 
 _LABEL = re.compile(r"\[([^\]\r\n]*)\]")
-_CITATION_SHAPE_RE = re.compile(r"^[SCG]\d+$")
+_CITATION_SHAPE_RE = re.compile(r"^[SCGB]\d+$")
 _CITATION_INNER = (
-    r"(?:[SCG]\d+(?:\s*[,;/]\s*[SCG]\d+)*|(?i:document-[\w-]+)"
+    r"(?:[SCGB]\d+(?:\s*[,;/]\s*[SCGB]\d+)*|(?i:document-[\w-]+)"
     r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 )
 _CITATION_LIKE_RE = re.compile(rf"^\[*{_CITATION_INNER}\]*$")
@@ -151,9 +171,7 @@ def _is_non_citation_match(text: str, match: re.Match[str]) -> bool:
 
 def _extract_citation_labels(text: str) -> list[str]:
     return [
-        m.group(1)
-        for m in _LABEL.finditer(text)
-        if not _is_non_citation_match(text, m)
+        m.group(1) for m in _LABEL.finditer(text) if not _is_non_citation_match(text, m)
     ]
 
 
@@ -162,6 +180,7 @@ def _strip_citation_labels(text: str) -> str:
         lambda m: m.group(0) if _is_non_citation_match(text, m) else "",
         text,
     )
+
 
 _CASUAL_GREETING_RE = re.compile(
     r"(?i)^\s*(?:ch[aà]o|xin ch[aà]o|hello|hi|hey|yo|konnichiwa|ohayo|"
@@ -175,7 +194,11 @@ _BOARD_KEYWORDS_RE = re.compile(
     r"running\s+late|behind\s+schedule|delay|"
     r"todo|in[_\s-]?progress|done|assign|g[aá]n|member|th[aà]nh\s*vi[eê]n|"
     r"doc|document|t[aà]i\s*li[eệ]u|github|repo|commit|pr|pull\s*request|"
-    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|ti[eế]n\s*[đd][oộ])\b)"
+    r"diff|playbook|comment|activity|attachment|note|ghi\s*ch[uú]|"
+    r"proposal|[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|summary|progress|ti[eế]n\s*[đd][oộ]|"
+    r"v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m|[đd][eề]\s*xu[aấ]t)|tr[uư][oớ]c\s*[đd][oó]|"
+    r"c[aâ]u\s*h[oỏ]i\s*tr[uư][oớ]c|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n|"
+    r"previous|earlier|last\s+message|conversation|history|what\s+did\s+(?:i|you|we))\b)"
 )
 
 
@@ -189,11 +212,37 @@ def _has_entry_label(content: str, label: str) -> bool:
     return any(pattern.match(line) for line in re.split(r"\r?\n", scannable))
 
 
+_CONVERSATION_META_RE = re.compile(
+    r"(?i)(?:\b(?:v[uừ]a\s*(?:n[oó]i|h[oỏ]i|l[aà]m|tr[aả]\s*l[oờ]i|"
+    r"[đd][eề]\s*xu[aấ]t|t[oó]m\s*t[aắ]t|li[eệ]t\s*k[eê])"
+    r"|tr[uư][oớ]c\s*[đd][oó]"
+    r"|(?:c[aâ]u\s*(?:h[oỏ]i|tr[aả]\s*l[oờ]i)|ph[aả]n\s*h[oồ]i|"
+    r"tin\s*nh[aắ]n|l[uư][oợ]t(?:\s*tr[aả]\s*l[oờ]i)?)\s*"
+    r"(?:tr[uư][oớ]c(?!\s*khi\b)|v[uừ]a\s*(?:r[oồ]i|n[aã]y|xong)|"
+    r"[oở]\s*tr[eê]n|b[eê]n\s*tr[eê]n)"
+    r"|(?:t[oó]m\s*t[aắ]t|nh[aắ]c|n[oó]i|vi[eế]t)\s*l[aạ]i\s+"
+    r"(?:nh[uữ]ng\s+g[iì]\s+)?(?:b[aạ]n\s+)?(?:[oở]|b[eê]n)\s*tr[eê]n"
+    r"|cu[oộ]c\s*tr[oò]\s*chuy[eệ]n"
+    r"|previous\s+(?:\d+\s+)?(?:question|questions|answer|answers|"
+    r"reply|replies|response|responses|message|messages|turn|turns)"
+    r"|last\s+(?:question|answer|reply|response|message|turn)"
+    r"|(?:earlier|above)\s+(?:answer|answers|reply|replies|"
+    r"response|responses|message|messages|turn|turns)"
+    r"|conversation|history|what\s+did\s+(?:i|you|we)\s+"
+    r"(?:ask|say|answer|propose|reply))\b)"
+)
+
+
 def _is_casual_greeting(question: str) -> bool:
     normalized = unicodedata.normalize("NFC", question)
     return bool(_CASUAL_GREETING_RE.search(normalized)) and not bool(
         _BOARD_KEYWORDS_RE.search(normalized)
     )
+
+
+def _is_conversation_meta_question(question: str) -> bool:
+    normalized = unicodedata.normalize("NFC", question)
+    return bool(_CONVERSATION_META_RE.search(normalized))
 
 
 @dataclass(frozen=True)
@@ -335,6 +384,14 @@ class GitHubReference:
 
 
 @dataclass(frozen=True)
+class BoardSourceReference:
+    label: str
+    key: str
+    board_id: str
+    title: str
+
+
+@dataclass(frozen=True)
 class RunResult:
     request_id: str
     status: str
@@ -347,6 +404,7 @@ class RunResult:
     usage: UsageMetrics | None = None
     provider: str | None = None
     model: str | None = None
+    board_references: tuple[BoardSourceReference, ...] = ()
 
 
 def _check_evidence(chunk: EvidenceChunk, board_id: str) -> None:
@@ -392,10 +450,12 @@ class _RequestEvidence:
         self.documents: dict[str, Citation] = {}
         self.cards: dict[str, CardReference] = {}
         self.github: dict[str, GitHubReference] = {}
+        self.board_sources: dict[str, BoardSourceReference] = {}
         self._document_keys: set[tuple[str, str]] = set()
         self._card_labels: dict[str, str] = {}
         self._card_sources: dict[str, CardSummary] = {}
         self._github_labels: dict[tuple[str, str, str], str] = {}
+        self._board_source_labels: dict[tuple[str, str], str] = {}
         self.proposed_actions: list[ProposedAction] = []
         self._context_chars = 0
 
@@ -429,7 +489,13 @@ class _RequestEvidence:
             )
         return payload
 
-    def add_cards(self, result: CardSearchResult, *, include_ids: bool = False) -> str:
+    def add_cards(
+        self,
+        result: CardSearchResult,
+        *,
+        include_ids: bool = False,
+        card_formatter: Callable[[Sequence[str]], str] | None = None,
+    ) -> str:
         remaining = self.limits.max_context_chars - self._context_chars
         if remaining <= 0:
             return (
@@ -450,14 +516,22 @@ class _RequestEvidence:
                 pending_cards.append((label, card))
                 cards[card.id] = card
             else:
-                # Duplicates keep the label and snapshot already seen by the model.
-                cards[card.id] = self._card_sources[card.id]
+                cached = self._card_sources[card.id]
+                if cached.is_placeholder and not card.is_placeholder:
+                    pending_cards.append((label, card))
+                    cards[card.id] = card
+                else:
+                    # Duplicates keep the label and snapshot already seen by the model.
+                    cards[card.id] = cached
             labels.append(f"[{label}]")
-        content, _ = format_card_search_result(
-            replace(result, cards=tuple(cards.values())),
-            labels=labels,
-            include_ids=include_ids,
-        )
+        if card_formatter is not None:
+            content = card_formatter(labels)
+        else:
+            content, _ = format_card_search_result(
+                replace(result, cards=tuple(cards.values())),
+                labels=labels,
+                include_ids=include_ids,
+            )
         if len(content) > remaining:
             suffix = "\n... [truncated due to context budget]"
             if remaining <= len(suffix):
@@ -519,6 +593,53 @@ class _RequestEvidence:
             if _has_entry_label(content, label):
                 self._github_labels[key] = label
                 self.github[label] = reference
+        self._context_chars += len(content)
+        return content
+
+    def add_board_sources(
+        self,
+        items: tuple[BoardEvidenceSource, ...],
+        formatter: Callable[[Sequence[str]], str] | None = None,
+    ) -> str:
+        for item in items:
+            check_board_scope(item.board_id, self.board_id)
+        remaining = self.limits.max_context_chars - self._context_chars
+        if remaining <= 0:
+            return (
+                "Board context budget exhausted; answer using already "
+                "retrieved evidence."
+            )
+        labels: list[str] = []
+        pending: list[tuple[tuple[str, str], str, BoardSourceReference]] = []
+        next_index = len(self.board_sources) + 1
+        for item in items:
+            key = (item.board_id, item.key)
+            label = self._board_source_labels.get(key)
+            if label is None:
+                label = f"B{next_index}"
+                next_index += 1
+                pending.append(
+                    (
+                        key,
+                        label,
+                        BoardSourceReference(
+                            f"[{label}]", item.key, item.board_id, item.title
+                        ),
+                    )
+                )
+            labels.append(f"[{label}]")
+        content = formatter(labels) if formatter is not None else ""
+        if len(content) > remaining:
+            suffix = "\n... [truncated due to context budget]"
+            content = (
+                content[:remaining]
+                if remaining <= len(suffix)
+                else content[: remaining - len(suffix)] + suffix
+            )
+        for key, label, reference in pending:
+            if _has_entry_label(content, label):
+                self._board_source_labels[key] = label
+                self.board_sources[label] = reference
         self._context_chars += len(content)
         return content
 
@@ -596,6 +717,7 @@ def run(
     doc_evidence = evidence.documents
     card_evidence = evidence.cards
     github_evidence = evidence.github
+    board_evidence = evidence.board_sources
     context_chars = 0
     model_calls = tool_calls = corrections = 0
     tool_required_retries = invalid_tool_retries = invalid_arguments_retries = 0
@@ -616,11 +738,7 @@ def run(
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             total_tokens=total_tokens_sum
-            or (
-                total_prompt_tokens
-                + total_completion_tokens
-                + total_thoughts_tokens
-            ),
+            or (total_prompt_tokens + total_completion_tokens + total_thoughts_tokens),
             thoughts_tokens=total_thoughts_tokens,
             is_estimated=has_missing_usage or has_estimated_usage,
         )
@@ -738,7 +856,10 @@ def run(
                     tool_registry is not None
                     and reply.text.strip()
                     and not _extract_citation_labels(reply.text)
-                    and _is_casual_greeting(question)
+                    and (
+                        _is_casual_greeting(question)
+                        or (bool(history) and _is_conversation_meta_question(question))
+                    )
                 ):
                     return RunResult(
                         context.request_id,
@@ -776,6 +897,7 @@ def run(
                 label not in doc_evidence
                 and label not in card_evidence
                 and label not in github_evidence
+                and label not in board_evidence
                 for label in labels
             )
             if not citation_invalid and tools_executed == {TOOL_NAME} and doc_evidence:
@@ -785,9 +907,11 @@ def run(
                     or not _strip_citation_labels(reply.text).strip()
                 ):
                     citation_invalid = True
-            if not citation_invalid and labels and not _strip_citation_labels(
-                reply.text
-            ).strip():
+            if (
+                not citation_invalid
+                and labels
+                and not _strip_citation_labels(reply.text).strip()
+            ):
                 citation_invalid = True
 
             if citation_invalid:
@@ -807,14 +931,15 @@ def run(
                             *doc_evidence.keys(),
                             *card_evidence.keys(),
                             *github_evidence.keys(),
+                            *board_evidence.keys(),
                         )
                     )
                     hint = (
                         f"Use only verified citation labels from: "
                         f"{', '.join(valid_labels)}."
                         if valid_labels
-                        else "Do not emit any [S*], [C*], or [G*] citation labels "
-                        "because no evidence was retrieved."
+                        else "Do not emit any [S*], [C*], [G*], or [B*] citation "
+                        "labels because no evidence was retrieved."
                     )
                     messages.append(
                         Message(
@@ -851,6 +976,11 @@ def run(
                     github_evidence[lbl] for lbl in labels if lbl in github_evidence
                 )
             )
+            board_references = tuple(
+                dict.fromkeys(
+                    board_evidence[lbl] for lbl in labels if lbl in board_evidence
+                )
+            )
             return RunResult(
                 context.request_id,
                 "answered",
@@ -861,6 +991,7 @@ def run(
                 github_references,
                 tuple(evidence.proposed_actions),
                 usage=current_usage(),
+                board_references=board_references,
             )
 
         if len(reply.tool_calls) < 1:
@@ -1004,20 +1135,24 @@ def run(
                         tool_res.card_search_result is not None
                         or tool_res.evidence_cards
                     ):
-                        search_result = (
-                            tool_res.card_search_result
-                            or CardSearchResult(
-                                tool_res.evidence_cards,
-                                len(tool_res.evidence_cards),
-                                False,
-                            )
+                        search_result = tool_res.card_search_result or CardSearchResult(
+                            tool_res.evidence_cards,
+                            len(tool_res.evidence_cards),
+                            False,
                         )
                         content = evidence.add_cards(
-                            search_result, include_ids=(user_role in ("OWNER", "PM"))
+                            search_result,
+                            include_ids=(user_role in ("OWNER", "PM")),
+                            card_formatter=tool_res.card_formatter,
                         )
                     elif tool_res.evidence_github:
                         content = evidence.add_github(
                             tool_res.evidence_github, tool_res.github_formatter
+                        )
+                    elif tool_res.evidence_board_sources:
+                        content = evidence.add_board_sources(
+                            tool_res.evidence_board_sources,
+                            tool_res.board_source_formatter,
                         )
                     elif tool_res.proposed_actions:
                         evidence.add_proposals(tool_res.proposed_actions)

@@ -380,7 +380,7 @@ def test_proposal_limit_and_extended_runtime_profile(monkeypatch) -> None:
     assert len(res.proposed_actions) == MAX_PROPOSALS_PER_TURN
     assert '"error": "proposal_limit_reached"' in model.tool_outputs[-1]
     lim = captured_limits[0]
-    assert (lim.max_model_calls, lim.max_tool_calls, lim.max_seconds) == (10, 8, 60.0)
+    assert (lim.max_model_calls, lim.max_tool_calls, lim.max_seconds) == (12, 10, 60.0)
     assert lim.max_context_chars == 24_000
 
     captured_session: dict = {}

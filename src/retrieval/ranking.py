@@ -23,7 +23,12 @@ def rerank_fused_candidates(
     top_k: int,
     reranker: object | None = None,
 ) -> list[RerankedChunk]:
-    """Compatibility name: select RRF top-k; ignore deprecated reranker input."""
+    """Select RRF top-k chunks.
+
+    Note: ``reranker`` is intentionally retained as a deprecated compatibility
+    parameter because evaluation adapters and retrieval contract tests still
+    pass it explicitly; its value is ignored.
+    """
     if any(hit.source.board_id != str(board_id) for hit in fused):
         raise ValueError("retrieval returned a chunk outside the requested Board scope")
     ordered = sorted(

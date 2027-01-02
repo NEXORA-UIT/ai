@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from src.agent.board_context_provider import MemberWorkloadItem
 from src.agent.github_tools import redact_secrets
@@ -24,6 +25,9 @@ DEFAULT_MAX_ACTIVE_CARDS = 5
 MAX_SUMMARY_CHARS = 240
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_CHARS = 4_000
+MAX_UPDATE_DESCRIPTION_CHARS = 20_000
+MAX_COMMENT_CHARS = 10_000
+MAX_QUICK_NOTE_CHARS = 20_000
 MAX_RATIONALE_CHARS = 1_000
 DUPLICATE_JACCARD_THRESHOLD = 0.75
 DUPLICATE_CONTAINMENT_THRESHOLD = 0.85
@@ -38,6 +42,10 @@ VALID_ACTION_TYPES: tuple[str, ...] = (
     "REASSIGN_CARD",
     "MOVE_CARD",
     "LINK_DEPENDENCIES",
+    "UPDATE_CARD",
+    "ADD_CARD_COMMENT",
+    "CREATE_QUICK_NOTE",
+    "ARCHIVE_CARD",
 )
 VALID_PRIORITIES = frozenset({"LOW", "MEDIUM", "HIGH", "URGENT"})
 _NON_WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
@@ -86,9 +94,10 @@ def proposal_tool_schema() -> dict[str, object]:
     return {
         "name": PROPOSAL_TOOL_NAME,
         "description": (
-            "Propose one of the 7 HITL Board actions for OWNER/PM review "
+            "Propose one of the 11 HITL Board actions for OWNER/PM review "
             "(never writes to DB directly). Always inspect existing cards, "
-            "Board lists, and member workloads before calling."
+            "Board lists, and member workloads before calling. Call "
+            "get_card_details before UPDATE_CARD or ARCHIVE_CARD."
         ),
         "parameters": {
             "type": "object",
@@ -117,7 +126,14 @@ def proposal_tool_schema() -> dict[str, object]:
                         "REASSIGN_CARD {cardId, suggestedAssigneeIds, "
                         "requiredSpecialty?, requiredSkills?, rationale?}; "
                         "MOVE_CARD {cardId, targetListId, position?, rationale?}; "
-                        "LINK_DEPENDENCIES {cardId, dependsOnCardIds, rationale?}."
+                        "LINK_DEPENDENCIES {cardId, dependsOnCardIds, rationale?}; "
+                        "UPDATE_CARD {cardId, title?, description?, priority?, "
+                        "labelIds? (NOTE: labelIds replaces ALL labels on the card — "
+                        "fetch get_card_details first and include all kept + added "
+                        "IDs; [] clears all labels), toggleTaskIds?, rationale?}; "
+                        "ADD_CARD_COMMENT {cardId, content, rationale?}; "
+                        "CREATE_QUICK_NOTE {content, rationale?}; "
+                        "ARCHIVE_CARD {cardId, rationale?}."
                     ),
                 },
             },
@@ -763,6 +779,26 @@ def build_proposed_action(
             client_proposal_id, action_type, summary, batch_payload, ()
         )
 
+    if action_type == "CREATE_QUICK_NOTE":
+        content = _clean_text(
+            payload.get("content"),
+            field_name="content",
+            max_len=MAX_QUICK_NOTE_CHARS,
+            required=True,
+        )
+        assert content is not None
+        rationale = _clean_text(
+            payload.get("rationale"),
+            field_name="rationale",
+            max_len=MAX_RATIONALE_CHARS,
+        )
+        note_payload: dict[str, object] = {"content": content}
+        if rationale is not None:
+            note_payload["rationale"] = rationale
+        return ProposedAction(
+            client_proposal_id, action_type, summary, note_payload, ()
+        )
+
     card_id = _clean_text(
         payload.get("cardId"), field_name="cardId", max_len=128, required=True
     )
@@ -771,6 +807,119 @@ def build_proposed_action(
     rationale = _clean_text(
         payload.get("rationale"), field_name="rationale", max_len=MAX_RATIONALE_CHARS
     )
+
+    if action_type == "UPDATE_CARD":
+        res_payload: dict[str, object] = {"cardId": card.id}
+        has_change = False
+        if "title" in payload and payload["title"] is not None:
+            title_val = _clean_text(
+                payload["title"],
+                field_name="title",
+                max_len=MAX_TITLE_CHARS,
+                required=True,
+            )
+            res_payload["title"] = title_val
+            has_change = True
+        if "description" in payload:
+            raw_desc = payload["description"]
+            if raw_desc is None:
+                res_payload["description"] = None
+                has_change = True
+            else:
+                if (
+                    not isinstance(raw_desc, str)
+                    or len(raw_desc) > MAX_UPDATE_DESCRIPTION_CHARS
+                ):
+                    raise ProposalValidationError(
+                        "invalid_proposal",
+                        "description must be a string up to "
+                        f"{MAX_UPDATE_DESCRIPTION_CHARS} characters or null.",
+                    )
+                res_payload["description"] = redact_secrets(raw_desc)
+                has_change = True
+        if "priority" in payload and payload["priority"] is not None:
+            prio = payload["priority"]
+            if not isinstance(prio, str) or prio.upper() not in VALID_PRIORITIES:
+                raise ProposalValidationError(
+                    "invalid_proposal",
+                    "priority must be one of LOW, MEDIUM, HIGH, URGENT.",
+                )
+            res_payload["priority"] = prio.upper()
+            has_change = True
+        if "labelIds" in payload and payload["labelIds"] is not None:
+            res_payload["labelIds"] = _clean_uuid_list(
+                payload["labelIds"],
+                field_name="labelIds",
+                max_items=50,
+                allow_empty=True,
+            )
+            has_change = True
+        if "toggleTaskIds" in payload and payload["toggleTaskIds"] is not None:
+            res_payload["toggleTaskIds"] = _clean_uuid_list(
+                payload["toggleTaskIds"],
+                field_name="toggleTaskIds",
+                max_items=50,
+                allow_empty=False,
+            )
+            has_change = True
+        if not has_change:
+            raise ProposalValidationError(
+                "invalid_proposal",
+                "UPDATE_CARD requires at least one change field.",
+            )
+        if not card.updated_at:
+            raise ProposalValidationError(
+                "missing_card_version",
+                "A fresh card updatedAt version is required for UPDATE_CARD; "
+                "call get_card_details first.",
+            )
+        res_payload["expectedUpdatedAt"] = card.updated_at
+        if rationale is not None:
+            res_payload["rationale"] = rationale
+        return ProposedAction(
+            client_proposal_id,
+            action_type,
+            summary,
+            res_payload,
+            (build_target_snapshot(card),),
+        )
+
+    if action_type == "ADD_CARD_COMMENT":
+        content = _clean_text(
+            payload.get("content"),
+            field_name="content",
+            max_len=MAX_COMMENT_CHARS,
+            required=True,
+        )
+        assert content is not None
+        res_payload = {"cardId": card.id, "content": content}
+        if rationale is not None:
+            res_payload["rationale"] = rationale
+        snapshots = (build_target_snapshot(card),) if card.updated_at else ()
+        return ProposedAction(
+            client_proposal_id, action_type, summary, res_payload, snapshots
+        )
+
+    if action_type == "ARCHIVE_CARD":
+        if not card.updated_at:
+            raise ProposalValidationError(
+                "missing_card_version",
+                "A fresh card updatedAt version is required for ARCHIVE_CARD; "
+                "call get_card_details first.",
+            )
+        res_payload = {
+            "cardId": card.id,
+            "expectedUpdatedAt": card.updated_at,
+        }
+        if rationale is not None:
+            res_payload["rationale"] = rationale
+        return ProposedAction(
+            client_proposal_id,
+            action_type,
+            summary,
+            res_payload,
+            (build_target_snapshot(card),),
+        )
 
     if action_type == "BREAKDOWN_CARD_TASKS":
         raw_tasks = payload.get("items")
@@ -934,6 +1083,42 @@ def build_proposed_action(
     return ProposedAction(
         client_proposal_id, action_type, summary, res_payload, snapshots
     )
+
+
+def _clean_uuid_list(
+    value: object,
+    *,
+    field_name: str,
+    max_items: int,
+    allow_empty: bool,
+) -> list[str]:
+    if not isinstance(value, list) or len(value) > max_items:
+        raise ProposalValidationError(
+            "invalid_proposal",
+            f"{field_name} must be a list of up to {max_items} UUIDs.",
+        )
+    if not allow_empty and not value:
+        raise ProposalValidationError(
+            "invalid_proposal",
+            f"{field_name} must contain at least one UUID.",
+        )
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ProposalValidationError(
+                "invalid_proposal",
+                f"Each entry in {field_name} must be a valid UUID.",
+            )
+        try:
+            normalized = str(UUID(item.strip()))
+        except (ValueError, AttributeError) as exc:
+            raise ProposalValidationError(
+                "invalid_proposal",
+                f"Each entry in {field_name} must be a valid UUID.",
+            ) from exc
+        if normalized not in result:
+            result.append(normalized)
+    return result
 
 
 def format_proposed_action_ack(action: ProposedAction) -> str:
