@@ -298,15 +298,15 @@ def hybrid_search_with_rbac(
                 # Dense cosine search with hard RBAC WHERE before ranking/LIMIT
                 cur.execute(
                     f"""
-                    SELECT page_id::text, board_id::text, title, slug,
-                           heading_anchor, content, chunk_index,
-                           (1 - (embedding <=> %(query_vec)s)) AS sim
+                    SELECT wc.page_id::text, wc.board_id::text, wc.title, wc.slug,
+                           wc.heading_anchor, wc.content, wc.chunk_index,
+                           (1 - (wc.embedding <=> %(query_vec)s)) AS sim
                                         FROM wiki_chunks wc
                     JOIN "WikiPage" p ON p.id = wc.page_id
                     WHERE p."deletedAt" IS NULL
                       AND p."workspaceId" = %(workspace_id)s::uuid
                       AND {where_sql}
-                    ORDER BY embedding <=> %(query_vec)s ASC
+                    ORDER BY wc.embedding <=> %(query_vec)s ASC
                     LIMIT %(limit)s
                     """,
                     params,
@@ -332,10 +332,10 @@ def hybrid_search_with_rbac(
                 # Sparse FTS search with hard RBAC WHERE before ranking/LIMIT
                 cur.execute(
                     f"""
-                    SELECT page_id::text, board_id::text, title, slug,
-                           heading_anchor, content, chunk_index,
+                    SELECT wc.page_id::text, wc.board_id::text, wc.title, wc.slug,
+                           wc.heading_anchor, wc.content, wc.chunk_index,
                            ts_rank_cd(
-                               to_tsvector('simple', content),
+                               to_tsvector('simple', wc.content),
                                to_tsquery('simple', %(tsquery_text)s)
                            ) AS rank_score
                                         FROM wiki_chunks wc
@@ -343,7 +343,7 @@ def hybrid_search_with_rbac(
                     WHERE p."deletedAt" IS NULL
                       AND p."workspaceId" = %(workspace_id)s::uuid
                       AND {where_sql}
-                      AND to_tsvector('simple', content)
+                      AND to_tsvector('simple', wc.content)
                           @@ to_tsquery('simple', %(tsquery_text)s)
                     ORDER BY rank_score DESC
                     LIMIT %(limit)s
