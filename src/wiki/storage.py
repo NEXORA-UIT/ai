@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS wiki_chunks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wiki_chunks_page_id ON wiki_chunks (page_id);
-CREATE INDEX IF NOT EXISTS idx_wiki_chunks_workspace_vis ON wiki_chunks (workspace_id, visibility);
+CREATE INDEX IF NOT EXISTS idx_wiki_chunks_workspace_vis
+    ON wiki_chunks (workspace_id, visibility);
 CREATE INDEX IF NOT EXISTS idx_wiki_chunks_board_id ON wiki_chunks (board_id);
 CREATE INDEX IF NOT EXISTS idx_wiki_chunks_content_fts
     ON wiki_chunks USING GIN (to_tsvector('simple', content));
@@ -58,7 +59,13 @@ _WIKI_RBAC_WHERE = """
             AND (
                 created_by = %(user_id)s::uuid
                 OR %(user_id)s::text = ANY(allowed_user_ids)
-                OR allowed_functional_roles && %(functional_roles)s::text[]
+                OR (
+                    allowed_functional_roles && %(functional_roles)s::text[]
+                    AND (
+                        board_id IS NULL
+                        OR board_id = ANY(%(accessible_board_ids)s::uuid[])
+                    )
+                )
             )
         )
     )
@@ -127,7 +134,7 @@ def replace_wiki_page_chunks(
     *,
     database_url: str | None = None,
 ) -> int:
-    """Atomically delete old chunks for page_id and insert new chunks in 1 transaction."""
+    """Atomically replace chunks for page_id in a single transaction."""
     if len(chunks) != len(embeddings):
         raise ValueError("chunks and embeddings lengths must match")
 
@@ -145,7 +152,8 @@ def replace_wiki_page_chunks(
                         id, page_id, workspace_id, board_id, slug, title,
                         visibility, allowed_user_ids, allowed_functional_roles,
                         created_by, source_type, chunk_index, heading_anchor,
-                        heading_path, char_start, char_end, content, embedding, updated_at
+                        heading_path, char_start, char_end, content,
+                        embedding, updated_at
                     ) VALUES (
                         %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s,
                         %s, %s::text[], %s::text[],
@@ -234,7 +242,7 @@ def hybrid_search_with_rbac(
     top_k: int = 6,
     database_url: str | None = None,
 ) -> list[HybridHit]:
-    """Run hard-RBAC-filtered dense+sparse RRF search across wiki_chunks and document_chunks."""
+    """Run RBAC-filtered dense+sparse RRF search across wiki and doc chunks."""
     candidate_limit = max(top_k * 3, 18)
     fused: dict[tuple[str, str, str], tuple[float, HybridHit]] = {}
 
@@ -266,7 +274,7 @@ def hybrid_search_with_rbac(
         with conn.cursor() as cur:
             cur.execute(_SCHEMA_SQL)
 
-            # 1. Wiki pages (skip if caller explicitly passed empty accessible_wiki_page_ids)
+            # 1. Wiki pages (skip if caller passed empty allowlist)
             if (
                 scope.accessible_wiki_page_ids is None
                 or len(scope.accessible_wiki_page_ids) > 0
@@ -278,8 +286,9 @@ def hybrid_search_with_rbac(
                 # Dense cosine search with hard RBAC WHERE before ranking/LIMIT
                 cur.execute(
                     f"""
-                    SELECT page_id::text, board_id::text, title, slug, heading_anchor, content,
-                           chunk_index, (1 - (embedding <=> %(query_vec)s)) AS sim
+                    SELECT page_id::text, board_id::text, title, slug,
+                           heading_anchor, content, chunk_index,
+                           (1 - (embedding <=> %(query_vec)s)) AS sim
                     FROM wiki_chunks
                     WHERE {where_sql}
                     ORDER BY embedding <=> %(query_vec)s ASC
@@ -308,12 +317,16 @@ def hybrid_search_with_rbac(
                 # Sparse FTS search with hard RBAC WHERE before ranking/LIMIT
                 cur.execute(
                     f"""
-                    SELECT page_id::text, board_id::text, title, slug, heading_anchor, content,
-                           chunk_index,
-                           ts_rank_cd(to_tsvector('simple', content), plainto_tsquery('simple', %(query_text)s)) AS rank_score
+                    SELECT page_id::text, board_id::text, title, slug,
+                           heading_anchor, content, chunk_index,
+                           ts_rank_cd(
+                               to_tsvector('simple', content),
+                               plainto_tsquery('simple', %(query_text)s)
+                           ) AS rank_score
                     FROM wiki_chunks
                     WHERE {where_sql}
-                      AND to_tsvector('simple', content) @@ plainto_tsquery('simple', %(query_text)s)
+                      AND to_tsvector('simple', content)
+                          @@ plainto_tsquery('simple', %(query_text)s)
                     ORDER BY rank_score DESC
                     LIMIT %(limit)s
                     """,
@@ -344,7 +357,8 @@ def hybrid_search_with_rbac(
                 doc_filters = [
                     "d.deleted_at IS NULL",
                     'b."workspaceId" = %(workspace_id)s::uuid',
-                    "(%(is_workspace_owner)s = TRUE OR d.board_id = ANY(%(accessible_board_ids)s::uuid[]))",
+                    "(%(is_workspace_owner)s = TRUE "
+                    "OR d.board_id = ANY(%(accessible_board_ids)s::uuid[]))",
                 ]
                 doc_params: dict[str, Any] = {
                     "workspace_id": scope.workspace_id,
@@ -360,7 +374,8 @@ def hybrid_search_with_rbac(
                 doc_where = " AND ".join(doc_filters)
                 cur.execute(
                     f"""
-                    SELECT d.id::text, d.board_id::text, d.file_name, dc.content, dc.chunk_index
+                    SELECT d.id::text, d.board_id::text, d.file_name,
+                           dc.content, dc.chunk_index
                     FROM document_chunks dc
                     JOIN documents d ON d.id = dc.document_id
                     JOIN "Board" b ON b.id = d.board_id
@@ -412,68 +427,96 @@ def expand_one_hop_graph_context(
     max_neighbors: int = 3,
     database_url: str | None = None,
 ) -> list[GraphContextItem]:
-    """Fetch up to max_neighbors RBAC-permitted linked WikiPages or Cards via WikiLink."""
+    """Fetch up to max_neighbors RBAC-permitted linked pages or cards."""
     unique_seeds = list(dict.fromkeys(pid for pid in seed_page_ids if pid))
     if not unique_seeds or max_neighbors <= 0:
         return []
 
     neighbors: list[GraphContextItem] = []
     seen_ids = set(unique_seeds)
+    has_page_allowlist = scope.accessible_wiki_page_ids is not None
+    page_allowlist_sql = (
+        "AND p.id = ANY(%(accessible_wiki_page_ids)s::uuid[])"
+        if has_page_allowlist
+        else ""
+    )
 
     with connection_context(database_url=database_url) as conn:
         with conn.cursor() as cur:
             # 1-hop linked WikiPages (re-check exact RBAC predicate)
-            cur.execute(
-                """
-                SELECT DISTINCT p.id::text, p.title, p.slug, p."contentMarkdown"
-                FROM "WikiLink" wl
-                JOIN "WikiPage" p ON (
-                    (wl."sourcePageId" = ANY(%(seeds)s::uuid[]) AND wl."targetPageId" = p.id)
-                    OR (wl."targetPageId" = ANY(%(seeds)s::uuid[]) AND wl."sourcePageId" = p.id)
-                )
-                WHERE wl."linkType" = 'WIKI_PAGE'
-                  AND p."deletedAt" IS NULL
-                  AND p."workspaceId" = %(workspace_id)s::uuid
-                  AND NOT (p.id = ANY(%(seeds)s::uuid[]))
-                  AND (
-                      %(is_workspace_owner)s = TRUE
-                      OR p.visibility::text = 'WORKSPACE'
-                      OR (p.visibility::text = 'BOARD' AND p."boardId" = ANY(%(accessible_board_ids)s::uuid[]))
-                      OR (
-                          p.visibility::text = 'RESTRICTED'
-                          AND (
-                              p."createdBy" = %(user_id)s::uuid
-                              OR %(user_id)s::text = ANY(p."allowedUserIds")
-                              OR p."allowedFunctionalRoles" && %(functional_roles)s::text[]
+            if not has_page_allowlist or len(scope.accessible_wiki_page_ids or []) > 0:
+                cur.execute(
+                    f"""
+                    SELECT DISTINCT p.id::text, p.title, p.slug, p."contentMarkdown"
+                    FROM "WikiLink" wl
+                    JOIN "WikiPage" p ON (
+                        (
+                            wl."sourcePageId" = ANY(%(seeds)s::uuid[])
+                            AND wl."targetPageId" = p.id
+                        )
+                        OR (
+                            wl."targetPageId" = ANY(%(seeds)s::uuid[])
+                            AND wl."sourcePageId" = p.id
+                        )
+                    )
+                    WHERE wl."linkType" = 'WIKI_PAGE'
+                      AND p."deletedAt" IS NULL
+                      AND p."workspaceId" = %(workspace_id)s::uuid
+                      AND NOT (p.id = ANY(%(seeds)s::uuid[]))
+                      {page_allowlist_sql}
+                      AND (
+                          %(is_workspace_owner)s = TRUE
+                          OR p.visibility::text = 'WORKSPACE'
+                          OR (
+                              p.visibility::text = 'BOARD'
+                              AND p."boardId" = ANY(%(accessible_board_ids)s::uuid[])
+                          )
+                          OR (
+                              p.visibility::text = 'RESTRICTED'
+                              AND (
+                                  p."createdBy" = %(user_id)s::uuid
+                                  OR %(user_id)s::text = ANY(p."allowedUserIds")
+                                  OR (
+                                      p."allowedFunctionalRoles"
+                                          && %(functional_roles)s::text[]
+                                      AND (
+                                          p."boardId" IS NULL
+                                          OR p."boardId"
+                                              = ANY(%(accessible_board_ids)s::uuid[])
+                                      )
+                                  )
+                              )
                           )
                       )
-                  )
-                LIMIT %(limit)s
-                """,
-                {
-                    "seeds": unique_seeds,
-                    "workspace_id": scope.workspace_id,
-                    "user_id": scope.user_id,
-                    "is_workspace_owner": scope.is_workspace_owner,
-                    "accessible_board_ids": scope.accessible_board_ids,
-                    "functional_roles": scope.functional_roles,
-                    "limit": max_neighbors,
-                },
-            )
-            for row in cur.fetchall():
-                pid, title, slug, content_md = row
-                if pid in seen_ids:
-                    continue
-                seen_ids.add(pid)
-                neighbors.append(
-                    GraphContextItem(
-                        type="wiki_page",
-                        id=pid,
-                        title=title,
-                        slug=slug,
-                        snippet=build_citation_snippet(content_md or ""),
-                    )
+                    LIMIT %(limit)s
+                    """,
+                    {
+                        "seeds": unique_seeds,
+                        "workspace_id": scope.workspace_id,
+                        "user_id": scope.user_id,
+                        "is_workspace_owner": scope.is_workspace_owner,
+                        "accessible_board_ids": scope.accessible_board_ids,
+                        "functional_roles": scope.functional_roles,
+                        "accessible_wiki_page_ids": (
+                            scope.accessible_wiki_page_ids or []
+                        ),
+                        "limit": max_neighbors,
+                    },
                 )
+                for row in cur.fetchall():
+                    pid, title, slug, content_md = row
+                    if pid in seen_ids:
+                        continue
+                    seen_ids.add(pid)
+                    neighbors.append(
+                        GraphContextItem(
+                            type="wiki_page",
+                            id=pid,
+                            title=title,
+                            slug=slug,
+                            snippet=build_citation_snippet(content_md or ""),
+                        )
+                    )
 
             remaining = max_neighbors - len(neighbors)
             if remaining > 0 and (
@@ -481,7 +524,8 @@ def expand_one_hop_graph_context(
             ):
                 cur.execute(
                     """
-                    SELECT DISTINCT c.id::text, c."cardKey", c.title, COALESCE(c.description, '')
+                    SELECT DISTINCT c.id::text, c."cardKey", c.title,
+                                    COALESCE(c.description, '')
                     FROM "WikiLink" wl
                     JOIN "Card" c ON wl."targetCardId" = c.id
                     JOIN "Board" b ON b.id = c."boardId"

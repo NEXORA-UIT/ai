@@ -30,7 +30,7 @@ def require_wiki_internal_auth(
     ),
     x_internal_secret: str | None = Header(default=None, alias="X-Internal-Secret"),
 ) -> None:
-    """Accept Bearer SERVICE_API_KEY or internal service headers using constant-time compare."""
+    """Accept Bearer API key or internal headers via constant-time compare."""
     expected = (
         os.environ.get(SERVICE_API_KEY_ENV)
         or os.environ.get("INTERNAL_SERVICE_KEY")

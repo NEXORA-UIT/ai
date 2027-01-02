@@ -81,6 +81,7 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
     page_restricted_role = str(uuid4())
     page_restricted_user = str(uuid4())
     page_restricted_hidden = str(uuid4())
+    page_restricted_board_b = str(uuid4())
     page_linked_ok = str(uuid4())
 
     try:
@@ -88,7 +89,9 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
             with conn.cursor() as cur:
                 cur.execute(
                     'INSERT INTO "User" (id, email, "fullName", "updatedAt") VALUES '
-                    "(%s, %s, 'Owner', NOW()), (%s, %s, 'Member A', NOW()), (%s, %s, 'Allowed', NOW())",
+                    "(%s, %s, 'Owner', NOW()), "
+                    "(%s, %s, 'Member A', NOW()), "
+                    "(%s, %s, 'Allowed', NOW())",
                     (
                         owner_id,
                         f"ai-owner-{suffix}@test.local",
@@ -99,11 +102,13 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                     ),
                 )
                 cur.execute(
-                    'INSERT INTO "Workspace" (id, name, "updatedAt") VALUES (%s, %s, NOW())',
+                    'INSERT INTO "Workspace" (id, name, "updatedAt") '
+                    "VALUES (%s, %s, NOW())",
                     (ws_id, f"AI Wiki WS {suffix}"),
                 )
                 cur.execute(
-                    'INSERT INTO "Board" (id, "workspaceId", name, "updatedAt") VALUES '
+                    'INSERT INTO "Board" '
+                    '(id, "workspaceId", name, "updatedAt") VALUES '
                     "(%s, %s, 'Board A', NOW()), (%s, %s, 'Board B', NOW())",
                     (board_a, ws_id, board_b, ws_id),
                 )
@@ -178,12 +183,26 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                         ["DESIGNER"],
                         "# Exec\nConfidential architecture secret.",
                     ),
+                    (
+                        page_restricted_board_b,
+                        "board-b-qa-secret",
+                        "Board B QA Secret",
+                        board_b,
+                        "RESTRICTED",
+                        [],
+                        ["QA_TESTER"],
+                        "# Board B QA\nRestricted architecture notes for Board B QA.",
+                    ),
                 ]:
                     cur.execute(
                         'INSERT INTO "WikiPage" '
-                        '(id, "workspaceId", "boardId", slug, title, "contentMarkdown", visibility, '
-                        '"allowedUserIds", "allowedFunctionalRoles", "createdBy", "updatedBy", "updatedAt") '
-                        'VALUES (%s, %s, %s, %s, %s, %s, %s::"WikiVisibility", %s::text[], %s::text[], %s, %s, NOW())',
+                        '(id, "workspaceId", "boardId", slug, title, '
+                        '"contentMarkdown", visibility, "allowedUserIds", '
+                        '"allowedFunctionalRoles", "createdBy", "updatedBy", '
+                        '"updatedAt") VALUES '
+                        "(%s, %s, %s, %s, %s, %s, "
+                        '%s::"WikiVisibility", %s::text[], %s::text[], '
+                        "%s, %s, NOW())",
                         (
                             pid,
                             ws_id,
@@ -198,10 +217,13 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                             owner_id,
                         ),
                     )
-                # Link page_ws -> page_linked_ok (permitted) AND page_ws -> page_restricted_hidden (forbidden)
+                # Link page_ws -> permitted page + forbidden pages
                 cur.execute(
-                    'INSERT INTO "WikiLink" (id, "sourcePageId", "targetPageId", "linkType") VALUES '
-                    "(%s, %s, %s, 'WIKI_PAGE'), (%s, %s, %s, 'WIKI_PAGE')",
+                    'INSERT INTO "WikiLink" '
+                    '(id, "sourcePageId", "targetPageId", "linkType") VALUES '
+                    "(%s, %s, %s, 'WIKI_PAGE'), "
+                    "(%s, %s, %s, 'WIKI_PAGE'), "
+                    "(%s, %s, %s, 'WIKI_PAGE')",
                     (
                         str(uuid4()),
                         page_ws,
@@ -209,6 +231,9 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                         str(uuid4()),
                         page_ws,
                         page_restricted_hidden,
+                        str(uuid4()),
+                        page_ws,
+                        page_restricted_board_b,
                     ),
                 )
             conn.commit()
@@ -223,7 +248,8 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                 "WORKSPACE",
                 [],
                 [],
-                "# Handbook\nCompany deployment architecture notes.\n## Old Section\nStale content.",
+                "# Handbook\nCompany deployment architecture notes.\n"
+                "## Old Section\nStale content.",
             ),
             (
                 page_board_a,
@@ -275,6 +301,16 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
                 ["DESIGNER"],
                 "# Exec\nConfidential architecture secret.",
             ),
+            (
+                page_restricted_board_b,
+                board_b,
+                "board-b-qa-secret",
+                "Board B QA Secret",
+                "RESTRICTED",
+                [],
+                ["QA_TESTER"],
+                "# Board B QA\nRestricted architecture notes for Board B QA.",
+            ),
         ]
         for pid, bid, slug, title, vis, ausers, aroles, md in index_specs:
             res = index_wiki_page(
@@ -315,7 +351,7 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
         )
         assert reindexed["chunk_count"] == 1
 
-        # Member A (Board A, QA_TESTER): MUST see ws, board_a, qa-only; MUST NOT see board_b, vip, exec-only
+        # Member A (Board A, QA_TESTER): must only see permitted pages
         member_scope = WikiRagScope(
             workspace_id=ws_id,
             user_id=member_a,
@@ -337,13 +373,15 @@ def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
         assert page_board_b not in returned_page_ids
         assert page_restricted_user not in returned_page_ids
         assert page_restricted_hidden not in returned_page_ids
+        assert page_restricted_board_b not in returned_page_ids
         assert member_result["citations"][0]["label"] == "S1"
         assert member_result["citations"][0]["source_type"] == "wiki_page"
 
-        # 1-hop graph expansion includes linked permitted page, excludes restricted exec-only
+        # 1-hop graph includes permitted link, excludes forbidden links
         graph_ids = {g["id"] for g in member_result["graph_context"]}
         assert page_linked_ok in graph_ids
         assert page_restricted_hidden not in graph_ids
+        assert page_restricted_board_b not in graph_ids
 
         # Allowed VIP user sees vip-only page
         vip_scope = WikiRagScope(

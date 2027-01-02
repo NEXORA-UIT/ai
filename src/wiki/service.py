@@ -87,7 +87,7 @@ def run_wiki_rag_query(
     embed_texts: EmbedTextsFn | None = None,
     database_url: str | None = None,
 ) -> dict[str, Any]:
-    """Execute permission-filtered hybrid search + 1-hop GraphRAG and return [S1] citations."""
+    """Run RBAC-filtered hybrid search + 1-hop GraphRAG with [S1] citations."""
     embed_fn = embed_texts or _default_embed_texts
     query_vector = embed_fn([question])[0]
 

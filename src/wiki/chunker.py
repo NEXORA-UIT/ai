@@ -39,7 +39,7 @@ def _split_long_range(
     end: int,
     max_chars: int,
 ) -> list[tuple[int, int]]:
-    """Split a character span into sub-spans <= max_chars preferring blank/newline breaks."""
+    """Split a span into sub-spans <= max_chars preferring newline breaks."""
     spans: list[tuple[int, int]] = []
     cursor = start
 
