@@ -24,7 +24,8 @@ def _warmup_models() -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
-        await run_in_threadpool(ensure_wiki_chunks_schema)
+        if environ.get("AUTO_BOOTSTRAP_WIKI_SCHEMA", "").strip().lower() == "true":
+            await run_in_threadpool(ensure_wiki_chunks_schema)
         if environ.get("AI_WARMUP_MODELS") == "1":
             await run_in_threadpool(_warmup_models)
         yield
