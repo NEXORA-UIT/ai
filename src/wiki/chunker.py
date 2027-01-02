@@ -106,7 +106,11 @@ def chunk_wiki_markdown(
                 in_fence = True
                 fence_char = marker[0]
                 fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_len
+                and not line_stripped[len(marker) :].strip()
+            ):
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
