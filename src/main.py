@@ -14,6 +14,7 @@ from src.api.search import router as search_router
 from src.api.wiki import router as wiki_router
 from src.embedding.runtime import close_default_embedder, get_default_embedder
 from src.persistence.postgres import close_all_pools
+from src.wiki.storage import ensure_wiki_chunks_schema
 
 
 def _warmup_models() -> None:
@@ -23,6 +24,7 @@ def _warmup_models() -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
+        await run_in_threadpool(ensure_wiki_chunks_schema)
         if environ.get("AI_WARMUP_MODELS") == "1":
             await run_in_threadpool(_warmup_models)
         yield

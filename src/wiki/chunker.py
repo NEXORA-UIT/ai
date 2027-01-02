@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 DEFAULT_MAX_CHUNK_CHARS = 1800
 _HEADING_RE = re.compile(r"^(#{1,3})[ \t]+(.+?)[ \t]*#*[ \t]*$")
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*[^\r\n]*$")
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,8 @@ def chunk_wiki_markdown(
     max_chars: int = DEFAULT_MAX_CHUNK_CHARS,
 ) -> list[WikiHeadingChunk]:
     """Chunk Markdown by H1/H2/H3 headings while ignoring fenced code blocks."""
+    if max_chars < 1:
+        raise ValueError("max_chars must be at least 1")
     if not content_markdown or not content_markdown.strip():
         return []
 
@@ -90,6 +92,7 @@ def chunk_wiki_markdown(
     in_fence = False
     fence_char = ""
     fence_len = 0
+    anchor_counts: dict[str, int] = {}
 
     for line in lines:
         line_start = offset
@@ -103,7 +106,11 @@ def chunk_wiki_markdown(
                 in_fence = True
                 fence_char = marker[0]
                 fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_len
+                and not line_stripped[len(marker) :].strip()
+            ):
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
@@ -125,7 +132,13 @@ def chunk_wiki_markdown(
             heading_stack.pop()
         heading_stack.append((level, title))
 
-        current_anchor = slugify_heading_anchor(title)
+        base_anchor = slugify_heading_anchor(title)
+        anchor_counts[base_anchor] = anchor_counts.get(base_anchor, 0) + 1
+        current_anchor = (
+            base_anchor
+            if anchor_counts[base_anchor] == 1
+            else f"{base_anchor}-{anchor_counts[base_anchor]}"
+        )
         current_path = " > ".join(item[1] for item in heading_stack)
         current_start = line_start
 

@@ -9,6 +9,13 @@ from uuid import uuid4
 from pgvector import Vector
 
 from src.documents.citations import build_citation_snippet
+from src.embedding.config import (
+    DEFAULT_DENSE_DIMENSION,
+    DEFAULT_MODEL_ID,
+    DEFAULT_MODEL_REVISION,
+    DEFAULT_NORMALIZE_EMBEDDINGS,
+)
+from src.persistence.chunk_reader import build_or_tsquery
 from src.persistence.postgres import connection_context
 from src.wiki.chunker import WikiHeadingChunk
 
@@ -52,18 +59,24 @@ _WIKI_RBAC_WHERE = """
     workspace_id = %(workspace_id)s::uuid
     AND (
         %(is_workspace_owner)s = TRUE
-        OR visibility = 'WORKSPACE'
-        OR (visibility = 'BOARD' AND board_id = ANY(%(accessible_board_ids)s::uuid[]))
+        OR p.visibility::text = 'WORKSPACE'
         OR (
-            visibility = 'RESTRICTED'
+            p.visibility::text = 'BOARD'
+            AND p."boardId" = ANY(%(accessible_board_ids)s::uuid[])
+        )
+        OR (
+            p.visibility::text = 'RESTRICTED'
             AND (
-                created_by = %(user_id)s::uuid
-                OR %(user_id)s::text = ANY(allowed_user_ids)
+                p."createdBy" = %(user_id)s::uuid
+                OR EXISTS (
+                    SELECT 1 FROM unnest(p."allowedUserIds") AS allowed_ids(allowed_id)
+                    WHERE lower(allowed_id) = lower(%(user_id)s::text)
+                )
                 OR (
-                    allowed_functional_roles && %(functional_roles)s::text[]
+                    p."allowedFunctionalRoles" && %(functional_roles)s::text[]
                     AND (
-                        board_id IS NULL
-                        OR board_id = ANY(%(accessible_board_ids)s::uuid[])
+                        p."boardId" IS NULL
+                        OR p."boardId" = ANY(%(accessible_board_ids)s::uuid[])
                     )
                 )
             )
@@ -140,7 +153,6 @@ def replace_wiki_page_chunks(
 
     with connection_context(database_url=database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(_SCHEMA_SQL)
             cur.execute(
                 "DELETE FROM wiki_chunks WHERE page_id = %s::uuid", (page.page_id,)
             )
@@ -194,7 +206,6 @@ def delete_wiki_page_chunks(
     """Delete all wiki_chunks rows for a given page_id."""
     with connection_context(database_url=database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(_SCHEMA_SQL)
             cur.execute("DELETE FROM wiki_chunks WHERE page_id = %s::uuid", (page_id,))
             deleted = cur.rowcount or 0
         conn.commit()
@@ -215,6 +226,7 @@ def _build_wiki_params(
         "accessible_board_ids": scope.accessible_board_ids,
         "functional_roles": scope.functional_roles,
         "query_text": query_text,
+        "tsquery_text": build_or_tsquery(query_text),
         "query_vec": Vector(query_vector),
         "limit": limit,
     }
@@ -272,7 +284,7 @@ def hybrid_search_with_rbac(
 
     with connection_context(database_url=database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(_SCHEMA_SQL)
+            cur.execute("SET LOCAL hnsw.ef_search = 100")
 
             # 1. Wiki pages (skip if caller passed empty allowlist)
             if (
@@ -289,8 +301,11 @@ def hybrid_search_with_rbac(
                     SELECT page_id::text, board_id::text, title, slug,
                            heading_anchor, content, chunk_index,
                            (1 - (embedding <=> %(query_vec)s)) AS sim
-                    FROM wiki_chunks
-                    WHERE {where_sql}
+                                        FROM wiki_chunks wc
+                    JOIN "WikiPage" p ON p.id = wc.page_id
+                    WHERE p."deletedAt" IS NULL
+                      AND p."workspaceId" = %(workspace_id)s::uuid
+                      AND {where_sql}
                     ORDER BY embedding <=> %(query_vec)s ASC
                     LIMIT %(limit)s
                     """,
@@ -321,12 +336,15 @@ def hybrid_search_with_rbac(
                            heading_anchor, content, chunk_index,
                            ts_rank_cd(
                                to_tsvector('simple', content),
-                               plainto_tsquery('simple', %(query_text)s)
+                               to_tsquery('simple', %(tsquery_text)s)
                            ) AS rank_score
-                    FROM wiki_chunks
-                    WHERE {where_sql}
+                                        FROM wiki_chunks wc
+                    JOIN "WikiPage" p ON p.id = wc.page_id
+                    WHERE p."deletedAt" IS NULL
+                      AND p."workspaceId" = %(workspace_id)s::uuid
+                      AND {where_sql}
                       AND to_tsvector('simple', content)
-                          @@ plainto_tsquery('simple', %(query_text)s)
+                          @@ to_tsquery('simple', %(tsquery_text)s)
                     ORDER BY rank_score DESC
                     LIMIT %(limit)s
                     """,
@@ -356,6 +374,11 @@ def hybrid_search_with_rbac(
             ):
                 doc_filters = [
                     "d.deleted_at IS NULL",
+                    "d.status = 'READY'::\"DocumentStatus\"",
+                    "d.metadata ->> 'model_id' = %(model_id)s",
+                    "d.metadata ->> 'model_revision' = %(model_revision)s",
+                    "d.metadata ->> 'dimension' = %(dimension)s::text",
+                    "d.metadata ->> 'normalized' = %(normalized)s::text",
                     'b."workspaceId" = %(workspace_id)s::uuid',
                     "(%(is_workspace_owner)s = TRUE "
                     "OR d.board_id = ANY(%(accessible_board_ids)s::uuid[]))",
@@ -366,12 +389,19 @@ def hybrid_search_with_rbac(
                     "accessible_board_ids": scope.accessible_board_ids,
                     "query_vec": Vector(query_vector),
                     "limit": candidate_limit,
+                    "model_id": DEFAULT_MODEL_ID,
+                    "model_revision": DEFAULT_MODEL_REVISION,
+                    "dimension": DEFAULT_DENSE_DIMENSION,
+                    "normalized": DEFAULT_NORMALIZE_EMBEDDINGS,
+                    "tsquery_text": build_or_tsquery(question),
+                    "query_text": question,
                 }
                 if scope.board_id:
                     doc_filters.append("d.board_id = %(board_id)s::uuid")
                     doc_params["board_id"] = scope.board_id
 
                 doc_where = " AND ".join(doc_filters)
+                cur.execute("SET LOCAL hnsw.ef_search = 100")
                 cur.execute(
                     f"""
                     SELECT d.id::text, d.board_id::text, d.file_name,
@@ -402,6 +432,44 @@ def hybrid_search_with_rbac(
                         ),
                         str(cidx),
                     )
+
+                cur.execute(
+                    f"""
+                    SELECT d.id::text, d.board_id::text, d.file_name,
+                           dc.content, dc.chunk_index,
+                           ts_rank_cd(
+                               to_tsvector('simple', coalesce(dc.content, '')),
+                               to_tsquery('simple', %(tsquery_text)s)
+                           ) AS lexical_score
+                    FROM document_chunks dc
+                    JOIN documents d ON d.id = dc.document_id
+                    JOIN "Board" b ON b.id = d.board_id
+                    WHERE {doc_where}
+                      AND to_tsvector('simple', coalesce(dc.content, ''))
+                          @@ to_tsquery('simple', %(tsquery_text)s)
+                    ORDER BY lexical_score DESC, dc.id ASC
+                    LIMIT %(limit)s
+                    """,
+                    doc_params,
+                )
+                for rank, row in enumerate(cur.fetchall(), start=1):
+                    doc_id, board_id, file_name, content, cidx, _score = row
+                    _add_rank(
+                        rank,
+                        HybridHit(
+                            source_type="document",
+                            source_id=doc_id,
+                            page_id=None,
+                            board_id=board_id,
+                            title=file_name,
+                            slug=None,
+                            heading_anchor=None,
+                            content=content,
+                            score=0.0,
+                        ),
+                        str(cidx),
+                    )
+        conn.commit()
 
     ranked = sorted(fused.values(), key=lambda pair: pair[0], reverse=True)
     return [
@@ -475,7 +543,10 @@ def expand_one_hop_graph_context(
                               p.visibility::text = 'RESTRICTED'
                               AND (
                                   p."createdBy" = %(user_id)s::uuid
-                                  OR %(user_id)s::text = ANY(p."allowedUserIds")
+                                  OR EXISTS (
+                    SELECT 1 FROM unnest(p."allowedUserIds") AS allowed_ids(allowed_id)
+                    WHERE lower(allowed_id) = lower(%(user_id)s::text)
+                )
                                   OR (
                                       p."allowedFunctionalRoles"
                                           && %(functional_roles)s::text[]

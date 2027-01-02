@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 from src.api.wiki import router as wiki_router
 from src.persistence.postgres import close_all_pools, connection_context
 from src.wiki.service import index_wiki_page, remove_wiki_page_index, run_wiki_rag_query
-from src.wiki.storage import WikiIndexPagePayload, WikiRagScope
-
-_DEFAULT_TEST_DB_URL = "postgresql://nexora:nexora@127.0.0.1:5432/nexora"
+from src.wiki.storage import (
+    WikiIndexPagePayload,
+    WikiRagScope,
+    ensure_wiki_chunks_schema,
+)
 
 
 def _unit_vec(slot: int = 0) -> list[float]:
@@ -28,7 +30,10 @@ def _fake_embed(texts: list[str]) -> list[list[float]]:
 
 
 def _get_db_url() -> str:
-    return os.environ.get("DATABASE_URL", _DEFAULT_TEST_DB_URL)
+    db_url = os.environ.get("TEST_WIKI_DATABASE_URL")
+    if not db_url:
+        pytest.skip("TEST_WIKI_DATABASE_URL must name a disposable wiki test database")
+    return db_url
 
 
 def test_wiki_endpoints_enforce_internal_auth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,6 +72,7 @@ def test_wiki_endpoints_enforce_internal_auth(monkeypatch: pytest.MonkeyPatch) -
 
 def test_live_pgvector_reindex_rbac_and_one_hop_graph_expansion() -> None:
     db_url = _get_db_url()
+    ensure_wiki_chunks_schema(database_url=db_url)
     suffix = uuid4().hex[:8]
     ws_id = str(uuid4())
     board_a = str(uuid4())
