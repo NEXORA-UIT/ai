@@ -147,7 +147,10 @@ def index_page_endpoint(body: IndexWikiPageRequest) -> dict[str, object]:
 
 @router.delete("/v1/wiki/pages/{page_id}")
 def delete_page_index_endpoint(page_id: UUID) -> dict[str, object]:
-    return remove_wiki_page_index(page_id)
+    try:
+        return remove_wiki_page_index(page_id)
+    except DatabaseConnectionError as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
 
 @router.post("/api/v1/wiki/rag/query")

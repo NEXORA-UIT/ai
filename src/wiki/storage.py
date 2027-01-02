@@ -330,43 +330,44 @@ def hybrid_search_with_rbac(
                     )
 
                 # Sparse FTS search with hard RBAC WHERE before ranking/LIMIT
-                cur.execute(
-                    f"""
-                    SELECT wc.page_id::text, wc.board_id::text, wc.title, wc.slug,
-                           wc.heading_anchor, wc.content, wc.chunk_index,
-                           ts_rank_cd(
-                               to_tsvector('simple', wc.content),
-                               to_tsquery('simple', %(tsquery_text)s)
-                           ) AS rank_score
-                                        FROM wiki_chunks wc
-                    JOIN "WikiPage" p ON p.id = wc.page_id
-                    WHERE p."deletedAt" IS NULL
-                      AND p."workspaceId" = %(workspace_id)s::uuid
-                      AND {where_sql}
-                      AND to_tsvector('simple', wc.content)
-                          @@ to_tsquery('simple', %(tsquery_text)s)
-                    ORDER BY rank_score DESC
-                    LIMIT %(limit)s
-                    """,
-                    params,
-                )
-                for rank, row in enumerate(cur.fetchall(), start=1):
-                    page_id, board_id, title, slug, anchor, content, cidx, _rs = row
-                    _add_rank(
-                        rank,
-                        HybridHit(
-                            source_type="wiki_page",
-                            source_id=page_id,
-                            page_id=page_id,
-                            board_id=board_id,
-                            title=title or slug or "Wiki Page",
-                            slug=slug,
-                            heading_anchor=anchor,
-                            content=content,
-                            score=0.0,
-                        ),
-                        str(cidx),
+                if params["tsquery_text"]:
+                    cur.execute(
+                        f"""
+                        SELECT wc.page_id::text, wc.board_id::text, wc.title, wc.slug,
+                               wc.heading_anchor, wc.content, wc.chunk_index,
+                               ts_rank_cd(
+                                   to_tsvector('simple', wc.content),
+                                   to_tsquery('simple', %(tsquery_text)s)
+                               ) AS rank_score
+                                            FROM wiki_chunks wc
+                        JOIN "WikiPage" p ON p.id = wc.page_id
+                        WHERE p."deletedAt" IS NULL
+                          AND p."workspaceId" = %(workspace_id)s::uuid
+                          AND {where_sql}
+                          AND to_tsvector('simple', wc.content)
+                              @@ to_tsquery('simple', %(tsquery_text)s)
+                        ORDER BY rank_score DESC
+                        LIMIT %(limit)s
+                        """,
+                        params,
                     )
+                    for rank, row in enumerate(cur.fetchall(), start=1):
+                        page_id, board_id, title, slug, anchor, content, cidx, _rs = row
+                        _add_rank(
+                            rank,
+                            HybridHit(
+                                source_type="wiki_page",
+                                source_id=page_id,
+                                page_id=page_id,
+                                board_id=board_id,
+                                title=title or slug or "Wiki Page",
+                                slug=slug,
+                                heading_anchor=anchor,
+                                content=content,
+                                score=0.0,
+                            ),
+                            str(cidx),
+                        )
 
             # 2. Knowledge documents (only if not narrowed to a single wiki page)
             if not scope.page_id and (
@@ -433,42 +434,43 @@ def hybrid_search_with_rbac(
                         str(cidx),
                     )
 
-                cur.execute(
-                    f"""
-                    SELECT d.id::text, d.board_id::text, d.file_name,
-                           dc.content, dc.chunk_index,
-                           ts_rank_cd(
-                               to_tsvector('simple', coalesce(dc.content, '')),
-                               to_tsquery('simple', %(tsquery_text)s)
-                           ) AS lexical_score
-                    FROM document_chunks dc
-                    JOIN documents d ON d.id = dc.document_id
-                    JOIN "Board" b ON b.id = d.board_id
-                    WHERE {doc_where}
-                      AND to_tsvector('simple', coalesce(dc.content, ''))
-                          @@ to_tsquery('simple', %(tsquery_text)s)
-                    ORDER BY lexical_score DESC, dc.id ASC
-                    LIMIT %(limit)s
-                    """,
-                    doc_params,
-                )
-                for rank, row in enumerate(cur.fetchall(), start=1):
-                    doc_id, board_id, file_name, content, cidx, _score = row
-                    _add_rank(
-                        rank,
-                        HybridHit(
-                            source_type="document",
-                            source_id=doc_id,
-                            page_id=None,
-                            board_id=board_id,
-                            title=file_name,
-                            slug=None,
-                            heading_anchor=None,
-                            content=content,
-                            score=0.0,
-                        ),
-                        str(cidx),
+                if doc_params["tsquery_text"]:
+                    cur.execute(
+                        f"""
+                        SELECT d.id::text, d.board_id::text, d.file_name,
+                               dc.content, dc.chunk_index,
+                               ts_rank_cd(
+                                   to_tsvector('simple', coalesce(dc.content, '')),
+                                   to_tsquery('simple', %(tsquery_text)s)
+                               ) AS lexical_score
+                        FROM document_chunks dc
+                        JOIN documents d ON d.id = dc.document_id
+                        JOIN "Board" b ON b.id = d.board_id
+                        WHERE {doc_where}
+                          AND to_tsvector('simple', coalesce(dc.content, ''))
+                              @@ to_tsquery('simple', %(tsquery_text)s)
+                        ORDER BY lexical_score DESC, dc.id ASC
+                        LIMIT %(limit)s
+                        """,
+                        doc_params,
                     )
+                    for rank, row in enumerate(cur.fetchall(), start=1):
+                        doc_id, board_id, file_name, content, cidx, _score = row
+                        _add_rank(
+                            rank,
+                            HybridHit(
+                                source_type="document",
+                                source_id=doc_id,
+                                page_id=None,
+                                board_id=board_id,
+                                title=file_name,
+                                slug=None,
+                                heading_anchor=None,
+                                content=content,
+                                score=0.0,
+                            ),
+                            str(cidx),
+                        )
         conn.commit()
 
     ranked = sorted(fused.values(), key=lambda pair: pair[0], reverse=True)
