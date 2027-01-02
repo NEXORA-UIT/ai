@@ -18,7 +18,19 @@ from src.api.config import (
     SERVICE_API_KEY_UNCONFIGURED_DETAIL,
 )
 from src.persistence.postgres import DatabaseConnectionError
-from src.wiki.service import index_wiki_page, remove_wiki_page_index, run_wiki_rag_query
+from src.wiki.diff_agent import (
+    CheckStalenessRequest,
+    CheckStalenessResponse,
+    ProposeWikiUpdateRequest,
+    ProposeWikiUpdateResponse,
+    check_wiki_staleness,
+    propose_wiki_update,
+)
+from src.wiki.service import (
+    index_wiki_page,
+    remove_wiki_page_index,
+    run_wiki_rag_query,
+)
 from src.wiki.storage import WikiIndexPagePayload, WikiRagScope
 
 _bearer_scheme = HTTPBearer(auto_error=False, scheme_name=SERVICE_API_KEY_SCHEME_NAME)
@@ -118,7 +130,7 @@ def index_page_endpoint(body: IndexWikiPageRequest) -> dict[str, object]:
         slug=body.slug,
         title=body.title,
         visibility=body.visibility,
-        allowed_user_ids=body.allowed_user_ids,
+        allowed_user_ids=[str(user_id) for user_id in body.allowed_user_ids],
         allowed_functional_roles=body.allowed_functional_roles,
         created_by=body.created_by,
     )
@@ -161,3 +173,17 @@ def wiki_rag_query_endpoint(body: WikiRagQueryRequest) -> dict[str, object]:
         raise HTTPException(
             status_code=503, detail="Wiki retrieval unavailable"
         ) from exc
+
+
+@router.post("/v1/wiki/propose-update", response_model=ProposeWikiUpdateResponse)
+def propose_wiki_update_endpoint(
+    body: ProposeWikiUpdateRequest,
+) -> ProposeWikiUpdateResponse:
+    return propose_wiki_update(body)
+
+
+@router.post("/v1/wiki/check-staleness", response_model=CheckStalenessResponse)
+def check_wiki_staleness_endpoint(
+    body: CheckStalenessRequest,
+) -> CheckStalenessResponse:
+    return check_wiki_staleness(body)
