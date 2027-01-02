@@ -89,7 +89,10 @@ def run_wiki_rag_query(
 ) -> dict[str, Any]:
     """Run RBAC-filtered hybrid search + 1-hop GraphRAG with [S1] citations."""
     embed_fn = embed_texts or _default_embed_texts
-    query_vector = embed_fn([question])[0]
+    vectors = embed_fn([question])
+    if not vectors:
+        raise ValueError("Embedding provider returned no query vector")
+    query_vector = vectors[0]
 
     hits = hybrid_search_with_rbac(
         question,

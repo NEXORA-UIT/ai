@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import secrets
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from src.api.config import (
     SERVICE_API_KEY_ENV,
@@ -16,6 +17,7 @@ from src.api.config import (
     SERVICE_API_KEY_SCHEME_NAME,
     SERVICE_API_KEY_UNCONFIGURED_DETAIL,
 )
+from src.persistence.postgres import DatabaseConnectionError
 from src.wiki.service import index_wiki_page, remove_wiki_page_index, run_wiki_rag_query
 from src.wiki.storage import WikiIndexPagePayload, WikiRagScope
 
@@ -31,12 +33,12 @@ def require_wiki_internal_auth(
     x_internal_secret: str | None = Header(default=None, alias="X-Internal-Secret"),
 ) -> None:
     """Accept Bearer API key or internal headers via constant-time compare."""
-    expected = (
-        os.environ.get(SERVICE_API_KEY_ENV)
-        or os.environ.get("INTERNAL_SERVICE_KEY")
-        or os.environ.get("AI_INTERNAL_SECRET")
-    )
-    if not expected:
+    expected_keys = [
+        os.environ.get(name)
+        for name in (SERVICE_API_KEY_ENV, "INTERNAL_SERVICE_KEY", "AI_INTERNAL_SECRET")
+    ]
+    expected_keys = [key for key in expected_keys if key]
+    if not expected_keys:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=SERVICE_API_KEY_UNCONFIGURED_DETAIL,
@@ -47,7 +49,10 @@ def require_wiki_internal_auth(
         or (x_internal_service_key or "")
         or (x_internal_secret or "")
     )
-    if not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+    if not any(
+        secrets.compare_digest(provided.encode("utf-8"), key.encode("utf-8"))
+        for key in expected_keys
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=SERVICE_API_KEY_MISSING_DETAIL,
@@ -56,27 +61,42 @@ def require_wiki_internal_auth(
 
 
 class IndexWikiPageRequest(BaseModel):
-    page_id: str
-    workspace_id: str
-    board_id: str | None = None
+    page_id: UUID = Field(validation_alias=AliasChoices("pageId", "page_id"))
+    workspace_id: UUID = Field(
+        validation_alias=AliasChoices("workspaceId", "workspace_id")
+    )
+    board_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("boardId", "board_id")
+    )
     slug: str | None = None
     title: str
     visibility: Literal["WORKSPACE", "BOARD", "RESTRICTED"] = "WORKSPACE"
-    allowed_user_ids: list[str] = Field(default_factory=list)
-    allowed_functional_roles: list[str] = Field(default_factory=list)
-    created_by: str
-    content_markdown: str = ""
+    allowed_user_ids: list[UUID] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("allowedUserIds", "allowed_user_ids"),
+    )
+    allowed_functional_roles: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices(
+            "allowedFunctionalRoles", "allowed_functional_roles"
+        ),
+    )
+    created_by: UUID = Field(validation_alias=AliasChoices("createdBy", "created_by"))
+    content_markdown: str = Field(
+        default="", validation_alias=AliasChoices("contentMarkdown", "content_markdown")
+    )
+    version: int | None = None
 
 
 class WikiRagScopeRequest(BaseModel):
-    workspaceId: str
-    userId: str
+    workspaceId: UUID
+    userId: UUID
     isWorkspaceOwner: bool = False
-    accessibleBoardIds: list[str] = Field(default_factory=list)
+    accessibleBoardIds: list[UUID] = Field(default_factory=list)
     functionalRoles: list[str] = Field(default_factory=list)
-    accessibleWikiPageIds: list[str] | None = None
-    pageId: str | None = None
-    boardId: str | None = None
+    accessibleWikiPageIds: list[UUID] | None = None
+    pageId: UUID | None = None
+    boardId: UUID | None = None
 
 
 class WikiRagQueryRequest(BaseModel):
@@ -88,8 +108,9 @@ class WikiRagQueryRequest(BaseModel):
 router = APIRouter(tags=["wiki"], dependencies=[Depends(require_wiki_internal_auth)])
 
 
+@router.post("/api/v1/wiki/ingest")
 @router.post("/v1/wiki/index-page")
-async def index_page_endpoint(body: IndexWikiPageRequest) -> dict[str, object]:
+def index_page_endpoint(body: IndexWikiPageRequest) -> dict[str, object]:
     payload = WikiIndexPagePayload(
         page_id=body.page_id,
         workspace_id=body.workspace_id,
@@ -101,16 +122,24 @@ async def index_page_endpoint(body: IndexWikiPageRequest) -> dict[str, object]:
         allowed_functional_roles=body.allowed_functional_roles,
         created_by=body.created_by,
     )
-    return index_wiki_page(payload, body.content_markdown)
+    try:
+        result = index_wiki_page(payload, body.content_markdown)
+    except DatabaseConnectionError as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Wiki indexing unavailable"
+        ) from exc
+    return {**result, "pageId": result["page_id"], "chunkCount": result["chunk_count"]}
 
 
 @router.delete("/v1/wiki/pages/{page_id}")
-async def delete_page_index_endpoint(page_id: str) -> dict[str, object]:
+def delete_page_index_endpoint(page_id: UUID) -> dict[str, object]:
     return remove_wiki_page_index(page_id)
 
 
 @router.post("/api/v1/wiki/rag/query")
-async def wiki_rag_query_endpoint(body: WikiRagQueryRequest) -> dict[str, object]:
+def wiki_rag_query_endpoint(body: WikiRagQueryRequest) -> dict[str, object]:
     scope = WikiRagScope(
         workspace_id=body.scope.workspaceId,
         user_id=body.scope.userId,
@@ -121,4 +150,11 @@ async def wiki_rag_query_endpoint(body: WikiRagQueryRequest) -> dict[str, object
         page_id=body.scope.pageId,
         board_id=body.scope.boardId,
     )
-    return run_wiki_rag_query(body.question, scope, top_k=body.topK)
+    try:
+        return run_wiki_rag_query(body.question, scope, top_k=body.topK)
+    except DatabaseConnectionError as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Wiki retrieval unavailable"
+        ) from exc
